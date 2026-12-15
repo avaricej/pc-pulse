@@ -1,0 +1,57 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref_type != 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: ./build.ps1 -Package
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PC-Pulse-Windows
+          path: |
+            out/PCPulse-*-windows.zip
+            out/PCPulse.exe
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Test and package
+        shell: pwsh
+        run: |
+          ./build.ps1 -Package
+          $v = (Get-Item 'out/PCPulse.exe').VersionInfo.ProductVersion
+          if ($env:GITHUB_REF_NAME -cne "v$v") { throw "Expected tag v$v" }
+      - name: Publish tagged release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Item 'out/PCPulse.exe').VersionInfo.ProductVersion
+          $archive = "out/PCPulse-$v-windows.zip"
+          gh release create "$env:GITHUB_REF_NAME" --verify-tag --title "PC Pulse $v" --notes-file docs/release.md "$archive" out/PCPulse.exe out/SHA256SUMS.txt

@@ -1,0 +1,677 @@
+using System;
+using System.Windows.Forms;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Diagnostics;
+using System.Linq;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Reflection;
+[assembly: AssemblyTitle("PC Pulse")]
+[assembly: AssemblyProduct("PC Pulse")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 avaricej")]
+[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.0.0")]
+namespace Pulse
+{
+    static class Program
+    {
+        public static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
+        [STAThread]
+        static void Main(string[] args)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            bool test = args.Contains("--test");
+            try
+            {
+                var path = args.Contains("--local") || test ? Path.Combine(Home, "Logs") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCPulse", "Logs");
+                int index = Array.IndexOf(args, "--watch");
+                if (index >= 0 && index + 1 == args.Length)
+                    throw new ArgumentException("Укажите папку после --watch.");
+                string name = index >= 0 ? args[index + 1] : null;
+                using (var log = new Log(path))
+                using (var w = new PanelForm(log, new Link(name), test, args.Contains("--no-nv"), args.Contains("--tray")))
+                    Application.Run(w);
+            }
+            catch (Exception ex)
+            {
+                if (test)
+                {
+                    Environment.ExitCode = 1;
+                    File.WriteAllText(Path.Combine(Home, "test-error.txt"), ex.ToString());
+                }
+                else
+                    MessageBox.Show("Не удалось запустить мониторинг.\n" + ex.Message, "PC Pulse", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+    }
+    static class Art
+    {
+        public static Color C(string value) => ColorTranslator.FromHtml("#" + value);
+        public static GraphicsPath Round(RectangleF r, float v)
+        {
+            var p = new GraphicsPath();
+            var n = v * 2;
+            p.AddArc(r.Left, r.Top, n, n, 180, 90);
+            p.AddArc(r.Right - n, r.Top, n, n, 270, 90);
+            p.AddArc(r.Right - n, r.Bottom - n, n, n, 0, 90);
+            p.AddArc(r.Left, r.Bottom - n, n, n, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+    sealed class ActionButton : Button
+    {
+        readonly Color fill; readonly bool light;
+        bool hover;
+        public ActionButton(string caption, string color)
+        {
+            Text = caption;
+            AccessibleName = caption;
+            fill = Art.C(color);
+            light = color == "FFFFFF";
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            DoubleBuffered = true;
+            UseVisualStyleBackColor = false;
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            BackColor = Art.C("F2F5F9");
+        }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hover = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var p = Art.Round(new RectangleF(1, 1, Width - 2, Height - 2), 8 * g.DpiX / 96))
+            {
+                using (var b = new SolidBrush(!Enabled ? Art.C("D7DFEA") : hover ? (light ? Art.C("F1F5F9") : ControlPaint.Light(fill, .13f)) : fill))
+                    g.FillPath(b, p);
+                if (light)
+                using (var pen = new Pen(Art.C("CFD9E4")))
+                    g.DrawPath(pen, p);
+            }
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, !Enabled ? Art.C("69798E") : light ? Art.C("253C57") : Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if (Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -5, -5));
+        }
+    }
+    sealed partial class PanelForm : Form
+    {
+        static readonly Color ink = Art.C("172C45"), muted = Art.C("556B82"), edge = Art.C("D9E2ED"), paper = Color.White,
+            blue = Art.C("2364DA"), teal = Art.C("00846D"), orange = Art.C("CC661A"), violet = Art.C("7954C3"), red = Art.C("BC333E");
+        readonly Dictionary<string, Font> fonts = new Dictionary<string, Font>();
+        readonly List<Tuple<DateTimeOffset, string, Color>> notes = new List<Tuple<DateTimeOffset, string, Color>>();
+        readonly Queue<Sample> readings = new Queue<Sample>();
+        readonly Log log; readonly Link link; readonly bool test, quietGpu, bootTray;
+        readonly NotifyIcon tray; readonly ContextMenuStrip menu = new ContextMenuStrip();
+        readonly ToolTip tip = new ToolTip();
+        ActionButton marker, zip, open, hide, rec, emergency, info;
+        ToolStripMenuItem trayStop, trayMark;
+        Sample last; DateTimeOffset started;
+        float scale = 1; bool closing, paused, sortingRam, saving; int offset, visibleRows;
+        int runningSamples; bool checkedShot; string priorAlert = "", failure = ""; DateTimeOffset lastNotify = DateTimeOffset.MinValue;
+        double peakCpu = -1, peakTemp = -1, peakGpu = -1;
+        readonly ManualResetEvent done = new ManualResetEvent(false); Thread worker;
+        volatile bool suspended = false;
+        ActionButton Btn(string text, string color, Action a, string help)
+        {
+            var b = new ActionButton(text, color);
+            b.Click += (o, e) => a();
+            Controls.Add(b);
+            tip.SetToolTip(b, help);
+            return b;
+        }
+        public PanelForm(Log log, Link link, bool test, bool noNv, bool startTray)
+        {
+            this.log = log;
+            this.link = link;
+            this.test = test;
+            quietGpu = noNv;
+            bootTray = startTray;
+            Text = "PC Pulse   •   Локальный монитор";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            BackColor = Art.C("F2F5F9");
+            DoubleBuffered = true;
+            AutoScaleMode = AutoScaleMode.None;
+            KeyPreview = true;
+            using (var g = CreateGraphics())
+                scale = g.DpiX / 96f;
+            var area = Screen.FromControl(this).WorkingArea;
+            scale = Math.Max(.65f, Math.Min(scale, Math.Min((area.Width - 30) / 910f, (area.Height - 54) / 600f)));
+            MinimumSize = new Size(Px(906) + 16, Px(600) + 40);
+            ClientSize = new Size(Math.Min(Px(1080), area.Width - 24), Math.Min(Px(726), area.Height - 52));
+            StartPosition = FormStartPosition.CenterScreen;
+            marker = Btn("Отметить шум   F8", "087664", Mark, "Отметить момент в журнале. F8 работает, когда окно активно.");
+            zip = Btn("Сохранить ZIP", "1C3859", Export, "Сохранить последние 15 минут наблюдений в локальный архив");
+            open = Btn("Журналы", "FFFFFF", Folder, "Открыть папку текущего сеанса");
+            rec = Btn("Пауза", "FFFFFF", Pause, "Приостановить или продолжить сбор показаний. Приложения продолжат работать.");
+            hide = Btn("В трей", "FFFFFF", HideToTray, "Скрыть окно и продолжить запись в фоне");
+            info = Btn("Датчики", "FFFFFF", Details, "Подробные данные, источники и ограничения");
+            emergency = Btn("Стоп задачи", "B42634", RequestStop, "Остановить только подключённую задачу и записать метку");
+            tray = new NotifyIcon { Icon = Icon, Text = "PC Pulse", ContextMenuStrip = menu, Visible = !test };
+            tray.DoubleClick += (s, e) => Restore();
+            menu.Items.Add("Открыть PC Pulse", null, (s, e) => Restore());
+            trayMark = (ToolStripMenuItem)menu.Items.Add("Отметить шум", null, (s, e) => Mark());
+            trayStop = (ToolStripMenuItem)menu.Items.Add("Остановить задачу", null, (s, e) => RequestStop());
+            trayStop.Visible = link.Linked;
+            menu.Items.Add("Сохранить ZIP за 15 минут", null, (s, e) => { Restore(); Export(); });
+            menu.Items.Add("Завершить мониторинг", null, (s, e) => Close());
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.F8 && !e.Alt) { Mark(); e.Handled = true; } };
+            Resize += (s, e) => { if (WindowState == FormWindowState.Minimized) HideToTray(); else Arrange(); };
+            MouseWheel += (s, e) => { if (last != null) { offset = Math.Max(0, Math.Min(last.Groups.Count - visibleRows, offset - Math.Sign(e.Delta) * 3)); Invalidate(); } };
+            MouseClick += (s, e) => { if (e.Y / scale >= ChartBottom + 40 && e.Y / scale <= ChartBottom + 72 && e.X / scale < Split) { sortingRam = !sortingRam; offset = 0; Invalidate(); } };
+            if (test)
+            {
+                StartPosition = FormStartPosition.Manual;
+                Location = new Point(-20000, -20000);
+                ShowInTaskbar = false;
+            }
+            Arrange();
+        }
+        int Px(float n) => (int)Math.Round(scale * n);
+        float W => ClientSize.Width / scale;
+        float H => ClientSize.Height / scale;
+        float Split => (float)Math.Round(W * .615);
+        float ChartBottom => Math.Min(387, Math.Max(326, H * .52f));
+        void Place(Control b, float x, float y, float w, float h = 37)
+        {
+            b.SetBounds(Px(x), Px(y), Px(w), Px(h));
+        }
+        void Arrange()
+        {
+            if (emergency == null)
+                return;
+            Place(zip, W - 164, 17, 140, 40);
+            Place(marker, W - 339, 17, 165, 40);
+            Place(emergency, W - 482, 17, 134, 40);
+            emergency.Visible = link.Linked;
+            emergency.Enabled = trayStop.Enabled = link.Active;
+            Place(hide, W - 108, H - 48, 84, 32);
+            Place(open, W - 219, H - 48, 104, 32);
+            Place(rec, W - 355, H - 48, 129, 32);
+            Place(info, W - 457, H - 48, 95, 32);
+            Invalidate();
+        }
+        void Restore()
+        {
+            emergency.Visible = link.Linked;
+            Show();
+            WindowState = FormWindowState.Normal;
+            Activate();
+            Invalidate();
+        }
+        void HideToTray()
+        {
+            if (!test)
+            {
+                Hide();
+                WindowState = FormWindowState.Normal;
+            }
+        }
+        void Folder()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(log.Session) { UseShellExecute = true });
+            }
+            catch (Exception e) { MessageBox.Show(e.Message); }
+        }
+        void Notify(string title, string body)
+        {
+            if (!test && tray.Visible)
+            {
+                tray.BalloonTipTitle = title;
+                tray.BalloonTipText = body;
+                tray.ShowBalloonTip(2500);
+            }
+        }
+        void Note(string kind, string msg, Color c)
+        {
+            notes.Insert(0, Tuple.Create(DateTimeOffset.Now, msg, c));
+            if (notes.Count > 64)
+                notes.RemoveAt(notes.Count - 1);
+            try
+            {
+                log.Event(kind, msg);
+            }
+            catch { failure = "Ошибка записи журнала"; }
+            Invalidate();
+        }
+        void Mark()
+        {
+            if (closing)
+                return;
+            var msg = (test ? "Тестовая метка" : "Отмечен шум") + (paused ? " • пауза" : "");
+            Note(test ? "TEST_MARK" : "MARK", msg, orange);
+            if (!Visible)
+                Notify("Метка добавлена", DateTime.Now.ToString("HH:mm:ss"));
+        }
+        void RequestStop()
+        {
+            try
+            {
+                if (link.Request())
+                {
+                    Note("STOP", "Запрошена остановка задачи", red);
+                    Notify("Остановка запрошена", "Сигнал отправлен приложению.");
+                }
+                else
+                    Note("INFO", "Нет активной задачи", muted);
+            }
+            catch { Note("ERROR", "Не удалось отправить сигнал остановки", red); }
+            emergency.Enabled = trayStop.Enabled = link.Active;
+        }
+        void Pause()
+        {
+            paused = !paused;
+            suspended = paused;
+            rec.Text = paused ? "Продолжить" : "Пауза";
+            if (!paused)
+            {
+                readings.Clear();
+                priorAlert = "";
+                started = DateTimeOffset.Now;
+            }
+            Note(paused ? "PAUSE" : "RESUME", paused ? "Запись приостановлена" : "Запись продолжена", paused ? orange : teal);
+            tray.Text = paused ? "PC Pulse • пауза" : "PC Pulse • запись";
+            Invalidate();
+        }
+        async void Export()
+        {
+            if (saving)
+                return;
+            string path;
+            using (var dlg = new SaveFileDialog { Title = "Сохранить локальный журнал за последние 15 минут", FileName = "PCPulse-" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + ".zip", Filter = "Архив ZIP|*.zip", DefaultExt = "zip", AddExtension = true, OverwritePrompt = true })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK)
+                    return;
+                path = dlg.FileName;
+            }
+            saving = true;
+            zip.Enabled = false;
+            try
+            {
+                await Task.Run(() => log.Save(path));
+                if (!closing)
+                    Note("SAVED", "Архив ZIP сохранён", teal);
+            }
+            catch (Exception ex) { if (!closing) MessageBox.Show(this, ex.Message, "Ошибка сохранения"); }
+            finally { saving = false; if (!closing) zip.Enabled = true; }
+        }
+        void Details()
+        {
+            var r = last;
+            if (r == null)
+                return;
+            string txt = "ЦП  •  " + V(r.CpuT, " °C") + "     Самое горячее ядро  " + V(r.CoreT, " °C") + "     " + V(r.CpuW, " Вт") + "     Пик HWiNFO  " + V(r.CpuHwMax, " °C") +
+            "\nОграничение CPU сейчас  " + Flag(r.Thermal) + "     За сеанс HWiNFO  " + Flag(r.PastThermal) +
+            "\nGPU  •  " + r.GpuSource + "     " + V(r.GpuT, " °C") + "     " + V(r.GpuW, " Вт") + "     " + V(r.VideoRam, " МБ") + "    Резерв  " + V(r.Reserved, " МБ") +
+            "\nГорячая точка  " + V(r.Spot, " °C") + "     Память GPU  " + V(r.MemoryT, " °C") +
+            "\nВентилятор  " + V(r.Fan, " об/мин") + "     GPU  " + V(r.GpuFan, " об/мин") + "     NVML  " + V(r.NvFanPercent, "%") +
+            "\n\nНедоступные значения отмечены прочерком. Для датчиков CPU и оборотов запустите HWiNFO в режиме датчиков с включённой общей памятью. Доступность зависит от оборудования." +
+            "\n\nМетка F8 не записывает звук. Архив ZIP содержит время и имена процессов. Перед передачей проверьте архив." +
+            "\n\nКнопка «В трей» оставляет запись включённой. Закрытие окна завершает программу. Монитор не завершает другие процессы.";
+            MessageBox.Show(this, txt, "Датчики и журнал", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        string Flag(int x) => x < 0 ? "—" : x == 0 ? "нет" : "да";
+        System.Windows.Forms.Timer deadline;
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            started = DateTimeOffset.Now;
+            Note("START", "Начало записи", teal);
+            if (Environment.GetCommandLineArgs().Contains("--capture") || test)
+            {
+                var clock = Stopwatch.StartNew();
+                deadline = new System.Windows.Forms.Timer { Interval = 500 };
+                deadline.Tick += (s, a) =>
+                {
+                    if (!saving && (clock.Elapsed.TotalSeconds > (test ? 18 : 1500) || File.Exists(Path.Combine(log.Session, "finish.request"))))
+                    {
+                        deadline.Stop();
+                        if (!test)
+                            try
+                            {
+                                log.Save(Path.Combine(log.Session, "capture.zip"));
+                            }
+                            catch (Exception) { Note("ERROR", "Ошибка архива", red); }
+                        Close();
+                    }
+                };
+                deadline.Start();
+            }
+            if (bootTray)
+                BeginInvoke(new Action(HideToTray));
+            worker = new Thread(Work) { IsBackground = true, Name = "Sensor reader", Priority = ThreadPriority.BelowNormal };
+            worker.Start();
+        }
+        void Work()
+        {
+            Sensors reader = null;
+            bool reset = false;
+            int n = 0;
+            try
+            {
+                while (!done.WaitOne(0))
+                {
+                    if (suspended)
+                    {
+                        if (reader != null)
+                        {
+                            reader.Dispose();
+                            reader = null;
+                        }
+                        reset = true;
+                        done.WaitOne(250);
+                        continue;
+                    }
+                    var timer = Stopwatch.StartNew();
+                    try
+                    {
+                        if (reader == null)
+                            reader = new Sensors(!quietGpu);
+                        var r = reader.Read();
+                        if (done.WaitOne(0))
+                            break;
+                        if (!suspended)
+                        {
+                            if (reset)
+                            {
+                                reset = false;
+                                n = 0;
+                            }
+                            log.Write(r);
+                            n++;
+                            if (n % 60 == 0)
+                            {
+                                var space = new DriveInfo(Path.GetPathRoot(log.Root));
+                                if (space.IsReady && space.AvailableFreeSpace < 256L * 1024 * 1024)
+                                    throw new IOException("Осталось меньше 256 МБ на диске");
+                            }
+                            BeginInvoke(new Action(() => { if (!closing && !paused) Accept(r); }));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        if (done.WaitOne(0))
+                            break;
+                        suspended = true;
+                        BeginInvoke(new Action(() => { failure = "Сбой записи"; paused = true; rec.Text = "Продолжить"; Note("ERROR", ex is IOException ? "Проверьте папку журнала и место на диске" : "Сбой чтения датчиков", red); Notify("Запись остановлена", ex.Message); }));
+                    }
+                    done.WaitOne((int)Math.Max(60, 1000 - timer.ElapsedMilliseconds));
+                }
+            }
+            finally { reader?.Dispose(); }
+        }
+        void Accept(Sample r)
+        {
+            if (Visible && emergency.Visible != link.Linked)
+                emergency.Visible = link.Linked;
+            trayStop.Visible = link.Linked;
+            failure = "";
+            var old = last;
+            last = r;
+            runningSamples++;
+            readings.Enqueue(r);
+            while (readings.Count > 121)
+                readings.Dequeue();
+            peakCpu = Math.Max(peakCpu, r.Cpu);
+            peakTemp = Math.Max(peakTemp, Math.Max(r.CpuT, r.CoreT));
+            peakGpu = Math.Max(peakGpu, r.Gpu);
+            if (old != null && old.Hw == "ok" && (r.Hw == "off" || r.Hw == "stale"))
+                Note("SENSOR", "Нет свежих данных HWiNFO", orange);
+            if (r.Alert != "" && r.Alert != priorAlert)
+            {
+                Note("WARNING", r.Alert, r.Critical ? red : orange);
+                if (!test && r.Critical && (r.At - lastNotify).TotalSeconds > 45)
+                {
+                    Notify("PC Pulse • показания", r.Alert);
+                    lastNotify = r.At;
+                }
+            }
+            if (priorAlert != "" && r.Alert == "")
+                Note("CLEAR", "Сигнал больше не активен", muted);
+            priorAlert = r.Alert;
+            emergency.Enabled = trayStop.Enabled = link.Active;
+            tray.Text = "PC Pulse   CPU " + V(r.Cpu, "%") + "   GPU " + V(r.Gpu, "%") + "   ОЗУ " + V(r.Ram, "%");
+            if (Visible)
+                Invalidate();
+            if (test)
+            {
+                if (runningSamples == 3)
+                    Mark();
+                if (runningSamples == 6 && !checkedShot)
+                {
+                    checkedShot = true;
+                    using (var shot = new Bitmap(Width, Height))
+                    {
+                        DrawToBitmap(shot, new Rectangle(Point.Empty, Size));
+                        shot.Save(Path.Combine(Program.Home, "test.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    log.Save(Path.Combine(log.Session, "sample.zip"));
+                }
+                if (runningSamples >= 9)
+                    Close();
+            }
+        }
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (saving && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                return;
+            }
+            deadline?.Stop();
+            deadline?.Dispose();
+            closing = true;
+            done.Set();
+            tray.Visible = false;
+            if (worker != null)
+                worker.Join(1500);
+            if (worker == null || !worker.IsAlive)
+                Note("EXIT", "Мониторинг завершён", muted);
+            base.OnFormClosing(e);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                tray?.Dispose();
+                menu.Dispose();
+                tip.Dispose();
+                foreach (var f in fonts.Values)
+                    f.Dispose();
+                fonts.Clear();
+            }
+            base.Dispose(disposing);
+        }
+        string V(double n, string unit, int digits = 0) => n < 0 ? "—" : n.ToString("F" + digits, CultureInfo.CurrentCulture) + unit;
+        Font F(float sz, bool bold)
+        {
+            string key = sz.ToString(CultureInfo.InvariantCulture) + (bold ? "b" : "r");
+            Font f;
+            if (!fonts.TryGetValue(key, out f))
+                fonts[key] = f = new Font("Segoe UI", sz, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            return f;
+        }
+        void T(Graphics g, string s, float x, float y, float w, float h, float size, Color color, bool bold = false, bool right = false)
+        {
+            using (var b = new SolidBrush(color))
+            using (var sf = new StringFormat { Alignment = right ? StringAlignment.Far : StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                g.DrawString(s, F(size, bold), b, new RectangleF(x, y, w, h), sf);
+        }
+        void Box(Graphics g, float x, float y, float w, float h, Color c)
+        {
+            using (var b = new SolidBrush(c))
+                g.FillRectangle(b, x, y, w, h);
+        }
+        void Dot(Graphics g, float x, float y, float d, Color c)
+        {
+            using (var b = new SolidBrush(c))
+                g.FillEllipse(b, x, y, d, d);
+        }
+        void Card(Graphics g, float x, float y, float w, float h)
+        {
+            using (var p = Art.Round(new RectangleF(x, y, w, h), 13))
+            using (var pen = new Pen(edge))
+            {
+                g.FillPath(Brushes.White, p);
+                g.DrawPath(pen, p);
+            }
+        }
+        void Meter(Graphics g, int i, string title, string value, string foot, Color col, double n)
+        {
+            float width = (W - 84) / 4, x = 24 + (width + 12) * i;
+            Card(g, x, 78, width, 113);
+            Dot(g, x + 17, 96, 8, col);
+            T(g, title, x + 31, 86, width - 39, 26, 14, muted, true);
+            T(g, value, x + 15, 107, width - 23, 43, 30, ink, true);
+            T(g, foot, x + 16, 147, width - 24, 24, 13, muted);
+            Box(g, x + 18, 176, width - 36, 4, Art.C("E8EEF6"));
+            if (n >= 0)
+                Box(g, x + 18, 176, (width - 36) * (float)Math.Min(1, n / 100), 4, col);
+        }
+        void Trace(Graphics g, Func<Sample, double> key, Color c, float x, float y, float w, float h)
+        {
+            if (readings.Count < 2)
+                return;
+            using (var pen = new Pen(c, 2.4f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                PointF? prev = null;
+                DateTimeOffset before = DateTimeOffset.MinValue;
+                foreach (var r in readings)
+                {
+                    double v = key(r), age = (last.At - r.At).TotalSeconds;
+                    if (v < 0 || age > 120 || age < 0)
+                    {
+                        prev = null;
+                        continue;
+                    }
+                    var pt = new PointF(x + w * (1 - (float)age / 120), y + h * (1 - (float)Math.Min(v, 100) / 100));
+                    if (prev.HasValue && (r.At - before).TotalSeconds < 3)
+                        g.DrawLine(pen, prev.Value, pt);
+                    prev = pt;
+                    before = r.At;
+                }
+                if (prev.HasValue)
+                    Dot(g, prev.Value.X - 3, prev.Value.Y - 3, 6, c);
+            }
+        }
+        void Legend(Graphics g, float x, string t, Color c)
+        {
+            Dot(g, x, 223, 8, c);
+            T(g, t, x + 13, 215, 112, 24, 13, muted);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (marker == null)
+                return;
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.ScaleTransform(scale, scale);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            var a = last ?? new Sample();
+            g.DrawIcon(Icon, new Rectangle(24, 15, 43, 43));
+            T(g, "PC Pulse", 77, 10, 155, 32, 23, ink, true);
+            T(g, "Локальный монитор", 78, 39, 161, 20, 12, muted);
+            Color status = failure != "" ? red : paused ? orange : teal;
+            Dot(g, 246, 33, 9, status);
+            string elapsed = (DateTimeOffset.Now - started).ToString(@"hh\:mm\:ss");
+            T(g, failure != "" ? failure : paused ? "Пауза" : last == null ? "Запуск…" : "Запись   " + elapsed, 261, 21, 170, 31, 14, status, true);
+            double hot = Math.Max(a.CoreT, a.CpuT);
+            Meter(g, 0, "Процессор", V(a.Cpu, "%"), "Пик " + V(peakCpu, "%") + (a.CpuW < 0 ? "" : "    •    " + V(a.CpuW, " Вт", 1)), blue, a.Cpu);
+            Meter(g, 1, "Видеокарта", V(a.Gpu, "%"), a.GpuSource == "—" ? "Нет данных GPU" : V(a.GpuT, " °C") + "    •    " + V(a.GpuW, " Вт", 1), teal, a.Gpu);
+            Meter(g, 2, "Память", last == null ? "—" : V(a.Ram, "%"), last == null ? "Подключение…" : "Свободно " + V(a.FreeMb / 1024, " ГБ", 1), violet, a.Ram);
+            Meter(g, 3, "Температура CPU", V(hot, " °C"), hot < 0 ? "Нужен датчик HWiNFO" : "Пик " + V(peakTemp, " °C") + "   •   " + (a.Thermal == 1 ? "Ограничение" : a.Thermal < 0 ? "Нет флага" : "Без сигнала"), hot >= 80 ? red : orange, hot);
+            float cb = ChartBottom, top = 248, baseY = cb - 29, x0 = 75, span = W - x0 - 51;
+            Card(g, 24, 203, W - 48, cb - 203);
+            T(g, "Последние 2 минуты", 42, 209, 290, 34, 17, ink, true);
+            Legend(g, W - 363, "CPU, %", blue);
+            Legend(g, W - 275, "GPU, %", teal);
+            Legend(g, W - 188, "CPU, °C", orange);
+            for (int i = 0; i <= 2; i++)
+            {
+                float y = top + i * (baseY - top) / 2;
+                Box(g, x0, y, span, 1, edge);
+                T(g, (100 - i * 50).ToString(), 34, y - 9, 33, 18, 12, muted, false, true);
+            }
+            Trace(g, r => r.Cpu, blue, x0, top, span, baseY - top);
+            Trace(g, r => r.Gpu, teal, x0, top, span, baseY - top);
+            Trace(g, r => Math.Max(r.CpuT, r.CoreT), orange, x0, top, span, baseY - top);
+            foreach (var entry in notes.Where(v => v.Item3 == orange && v.Item2.Contains("метк") || v.Item2.StartsWith("Отмечен")))
+            {
+                double sec = (a.At - entry.Item1).TotalSeconds;
+                if (sec < 0 || sec > 120)
+                    continue;
+                float x = x0 + span * (1 - (float)sec / 120);
+                var markColor = Art.C("9B56CE");
+                Box(g, x, top, 1.5f, baseY - top, markColor);
+                T(g, "Метка", Math.Max(x0, x - 52), top, 52, 17, 12, markColor, true);
+            }
+            T(g, "−2 мин", x0, baseY + 3, 85, 22, 12, muted);
+            T(g, "−1 мин", x0 + span / 2 - 21, baseY + 3, 84, 22, 12, muted);
+            T(g, paused ? "Пауза" : "Сейчас", W - 141, baseY + 3, 91, 22, 12, muted, false, true);
+            float y0 = cb + 12, height = H - y0 - 61, w = Split - 30;
+            Card(g, 24, y0, w, height);
+            Card(g, Split + 6, y0, W - Split - 30, height);
+            T(g, "Процессы", 42, y0 + 5, 187, 32, 17, ink, true);
+            T(g, "Всего " + a.ProcessCount + "   •   Без доступа " + a.Unread, Split - 324, y0 + 6, 302, 32, 12, muted, false, true);
+            Box(g, 25, y0 + 40, w - 2, 29, Art.C("F4F7FA"));
+            T(g, "Программа", 43, y0 + 40, w - 230, 29, 13, muted, true);
+            T(g, "PID", Split - 297, y0 + 40, 58, 29, 12, muted, true, true);
+            T(g, sortingRam ? "CPU" : "CPU ↓", Split - 209, y0 + 40, 73, 29, 12, muted, true, true);
+            T(g, sortingRam ? "ОЗУ ↓" : "ОЗУ", Split - 126, y0 + 40, 99, 29, 12, muted, true, true);
+            visibleRows = (int)((height - 77) / 30);
+            var rows = sortingRam ? a.Groups.OrderByDescending(q => q.MB).ToList() : a.Groups;
+            offset = Math.Min(offset, Math.Max(0, rows.Count - visibleRows));
+            for (int idx = 0; idx < visibleRows && idx + offset < rows.Count; idx++)
+            {
+                var row = rows[offset + idx];
+                float y = y0 + 71 + 30 * idx;
+                T(g, row.Name + row.OtherIds, 43, y, w - 321, 30, 14, ink, idx == 0 && offset == 0);
+                T(g, row.Pid.ToString(), Split - 302, y, 63, 30, 13, muted, false, true);
+                Box(g, Split - 217, y + 7, 84, 17, Art.C("F0F5FD"));
+                Box(g, Split - 217, y + 7, (float)Math.Max(0, Math.Min(84, .84 * row.Cpu)), 17, Art.C("CADDFD"));
+                T(g, V(row.Cpu, "%", 1), Split - 210, y, 71, 30, 13, blue, true, true);
+                T(g, row.MB >= 1024 ? V(row.MB / 1024, " ГБ", 1) : V(row.MB, " МБ"), Split - 130, y, 103, 30, 13, ink, false, true);
+            }
+            if (rows.Count == 0)
+                T(g, "Собираю показания…", 43, y0 + 76, w - 51, 35, 14, muted);
+            float sx = Split + 24, sw = W - sx - 41;
+            T(g, "События", sx, y0 + 6, sw, 32, 17, ink, true);
+            for (int i = 0; i < Math.Min(notes.Count, (int)((height - 108) / 32)); i++)
+            {
+                var note = notes[i];
+                float y = y0 + 41 + i * 32;
+                Dot(g, sx, y + 11, 8, note.Item3);
+                T(g, note.Item1.ToString("HH:mm:ss"), sx + 14, y, 67, 29, 12, muted);
+                T(g, note.Item2, sx + 84, y, sw - 84, 29, 13, note.Item3 == red ? red : ink, note.Item3 == red);
+            }
+            Box(g, sx, y0 + height - 63, sw, 1, edge);
+            T(g, "Вентилятор    " + (a.Fan >= 0 ? V(a.Fan, " об/мин") : a.GpuFan >= 0 ? "GPU " + V(a.GpuFan, " об/мин") : a.NvFanPercent >= 0 ? "GPU " + V(a.NvFanPercent, "%") : "нет данных об оборотах"), sx, y0 + height - 58, sw, 25, 13, muted);
+            T(g, "Горячая точка GPU  " + V(a.Spot, " °C") + "     Память  " + V(a.MemoryT, " °C"), sx, y0 + height - 34, sw, 24, 13, muted);
+            string hw = a.Hw == "ok" ? "HWiNFO подключена" : a.Hw == "stale" ? "HWiNFO: данные устарели" : "HWiNFO недоступна";
+            T(g, "Локально    •    " + hw + "    •    " + (a.GpuSource == "—" ? "Без GPU" : a.GpuSource), 26, H - 50, W - 488, 36, 13, muted);
+        }
+    }
+}

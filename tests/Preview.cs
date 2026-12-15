@@ -1,0 +1,90 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Windows.Forms;
+namespace Pulse
+{
+    // Built only with -Preview. Never read system sensors or enumerate running applications.
+    sealed partial class PanelForm
+    {
+        internal void DrawExample(string destination)
+        {
+            var end = new DateTimeOffset(2026, 1, 1, 14, 8, 0, TimeSpan.Zero);
+            FormBorderStyle = FormBorderStyle.None;
+            MinimumSize = Size.Empty;
+            scale = 1.25f;
+            ClientSize = new Size(Px(1080), Px(726));
+            Arrange();
+            started = DateTimeOffset.Now.AddMinutes(-8);
+            var rng = new Random(15);
+            for (int i = 0; i <= 120; i++)
+            {
+                double wave = Math.Exp(-Math.Pow((i - 76) / 13.0, 2));
+                double burst = Math.Exp(-Math.Pow((i - 35) / 8.0, 2));
+                var sample = new Sample
+                {
+                    At = end.AddSeconds(i - 120),
+                    Cpu = 14 + burst * 25 + wave * 19 + rng.Next(2, 11),
+                    Gpu = 7 + burst * 9 + wave * 44 + rng.Next(0, 6),
+                    CpuW = 17.6,
+                    GpuW = 13.4,
+                    GpuT = 47,
+                    CoreT = 47 + wave * 18 + burst * 9 + rng.Next(0, 5),
+                    CpuT = 49,
+                    Spot = 56,
+                    MemoryT = 54,
+                    Ram = 42,
+                    FreeMb = 9503,
+                    Fan = 1750,
+                    ProcessCount = 138,
+                    Hw = "ok",
+                    Thermal = 0,
+                    GpuSource = "NVML 0"
+                };
+                readings.Enqueue(sample);
+                last = sample;
+                peakCpu = Math.Max(peakCpu, sample.Cpu);
+                peakTemp = Math.Max(peakTemp, sample.CoreT);
+            }
+            last.Groups.Add(new AppLoad { Name = "VideoEditor.exe", Cpu = 8.2, MB = 1776, Pid = 1012 });
+            last.Groups.Add(new AppLoad { Name = "Browser.exe", OtherIds = " × 4", Cpu = 4.6, MB = 853, Pid = 3044 });
+            last.Groups.Add(new AppLoad { Name = "AudioPlayer.exe", Cpu = 2.2, MB = 81, Pid = 4108 });
+            last.Groups.Add(new AppLoad { Name = "Explorer.exe", Cpu = 1.3, MB = 128, Pid = 2304 });
+            last.Groups.Add(new AppLoad { Name = "Notes.exe", Cpu = 0.3, MB = 39, Pid = 5876 });
+            last.Groups.Add(new AppLoad { Name = "PCPulse.exe", Cpu = 0.1, MB = 42, Pid = 6884 });
+            notes.Add(Tuple.Create(end.AddSeconds(-10), "Архив ZIP сохранён", teal));
+            notes.Add(Tuple.Create(end.AddSeconds(-42), "Отмечен шум", orange));
+            notes.Add(Tuple.Create(end.AddMinutes(-8), "Начало записи", teal));
+            using (var bmp = new Bitmap(Width, Height))
+            {
+                DrawToBitmap(bmp, new Rectangle(Point.Empty, Size));
+                foreach (Control b in Controls)
+                if (b != emergency)
+                    b.DrawToBitmap(bmp, b.Bounds);
+                bmp.Save(destination, ImageFormat.Png);
+            }
+        }
+    }
+    static class Preview
+    {
+        [STAThread]
+        static int Main()
+        {
+            try
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var log = new Log(Path.Combine(Program.Home, "Preview")))
+                using (var form = new PanelForm(log, new Link(null), true, true, false))
+                    form.DrawExample(Path.Combine(Program.Home, "preview.png"));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(Program.Home, "preview-error.txt"), ex.ToString());
+                return 1;
+            }
+        }
+    }
+}
