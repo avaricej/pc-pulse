@@ -149,6 +149,7 @@ namespace Pulse
         static void Main(string[] args)
         {
             Embedded.Initialize();
+            if (args.Length == 2 && args[0] == "--fake-sender") { Environment.ExitCode = CpuChannelTests.FakeSender(args[1]); return; }
             if (Array.IndexOf(args, "--cpu-adapter-check") >= 0)
             {
                 using (var adapter = new LibreCpu())
@@ -159,7 +160,11 @@ namespace Pulse
                 return;
             }
             if (Array.IndexOf(args, "--cpu-check") >= 0) { CpuTests.Probe(); return; }
+            if (args.Length == 2 && args[0] == "--check-setup") { PawnInstallerTests.VerifyLocal(args[1]); return; }
+            if (args.Length == 1 && args[0] == "--check-download") { PawnInstallerTests.VerifyDownload(); return; }
             CpuTests.Run();
+            CpuChannelTests.Run();
+            PawnInstallerTests.Run();
             var root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             ReadSensors();

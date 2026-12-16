@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Security;
 using System.Text.RegularExpressions;
@@ -27,6 +28,36 @@ namespace Pulse
             ? active.Sum(id => powerByChip[id]) : -1;
         public string PerCore => string.Join(" | ", cores.Select(k => k.Key + "=" +
             k.Value.ToString("0.#", CultureInfo.InvariantCulture)));
+
+        public void WriteFrame(BinaryWriter output)
+        {
+            output.Write(Package);
+            output.Write(Hottest);
+            output.Write(Watts);
+            output.Write(cores.Count);
+            foreach (var item in cores) { output.Write(item.Key); output.Write(item.Value); }
+        }
+
+        public static CpuReading ReadFrame(BinaryReader input)
+        {
+            var r = new CpuReading();
+            r.Add(0, "CPU Package", false, input.ReadDouble());
+            r.Add(0, "Core Max", false, input.ReadDouble());
+            r.Add(0, "CPU Package", true, input.ReadDouble());
+            int n = input.ReadInt32();
+            if (n < 0 || n > 4096) throw new InvalidDataException();
+            for (int i = 0; i < n; i++)
+            {
+                var name = input.ReadString();
+                double value = input.ReadDouble();
+                int split = name.IndexOf(' ');
+                if (split < 4 || split > 9 || !Regex.IsMatch(name.Substring(0, split), @"^CPU[0-9]+$") ||
+                    !CoreLabel.IsMatch(name.Substring(split + 1)) || !(value > 0 && value <= r.Hottest))
+                    throw new InvalidDataException();
+                r.cores[name] = value;
+            }
+            return r;
+        }
 
         public void Add(int packageIndex, string name, bool power, double value)
         {
@@ -112,10 +143,23 @@ namespace Pulse
             nextAttempt = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 30L;
         }
 
-        public void Apply(Sample sample)
+        public void Apply(Sample sample, CpuChannel channel = null)
         {
-            var cpu = Poll();
-            sample.CpuState = state;
+            CpuReading cpu;
+            if (channel == null)
+            {
+                cpu = Poll();
+                sample.CpuState = state;
+            }
+            else
+            {
+                var frame = channel.Current;
+                bool freshFrame = frame != null && frame.Fresh(System.Diagnostics.Stopwatch.GetTimestamp());
+                cpu = !channel.Closed && freshFrame && frame.Reading.HasTemperature ? frame.Reading : null;
+                sample.CpuState = cpu != null ? "active" :
+                    channel.Closed ? (frame != null && !frame.Reading.HasTemperature ? "reader_empty" : "reader_stopped") :
+                    frame == null ? "connecting" : "reader_wait";
+            }
             // Preserve a valid higher measurement from an independent sensor for warnings.
             bool fresh = sample.Hw == "ok";
             double hwPackage = fresh && sample.CpuT > 0 && sample.CpuT < 150 ? sample.CpuT : -1;

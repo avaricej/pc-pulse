@@ -14,9 +14,9 @@ using System.Reflection;
 [assembly: AssemblyTitle("PC Pulse")]
 [assembly: AssemblyProduct("PC Pulse")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 avaricej")]
-[assembly: AssemblyInformationalVersion("1.1.1")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
-[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.2.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 namespace Pulse
 {
     static class Program
@@ -25,6 +25,12 @@ namespace Pulse
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--cpu-reader")
+            {
+                try { Embedded.Initialize(); Environment.ExitCode = CpuChannel.Reader(args); }
+                catch (Exception) { Environment.ExitCode = 1; }
+                return;
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             bool test = args.Contains("--test");
@@ -159,7 +165,7 @@ namespace Pulse
         {
             Graphics g = e.Graphics;
             // Flat Button can skip background erasure. Paint every pixel, including the four corners.
-            g.Clear(Parent?.BackColor ?? BackColor);
+            g.Clear(BackColor);
             if (Width < 2 || Height < 2) return;
             var state = g.Save();
             g.ScaleTransform(UiScale, UiScale);
@@ -264,6 +270,9 @@ namespace Pulse
             rec = Btn("Пауза", "FFFFFF", Symbol.Pause, Pause, "Приостановить или продолжить сбор показаний. Приложения продолжат работать.");
             hide = Btn("В трей", "FFFFFF", Symbol.Tray, HideToTray, "Скрыть окно и продолжить запись в фоне");
             info = Btn("Датчики", "FFFFFF", Symbol.Sensors, Details, "Подробные данные, источники и ограничения");
+            cpuEnable = Btn("Включить датчик", "087664", Symbol.Sensors, EnableCpu, "Подключить датчик температуры процессора");
+            cpuEnable.BackColor = Color.White;
+            cpuEnable.Visible = false;
             emergency = Btn("Стоп задачи", "B42634", Symbol.Stop, RequestStop, "Остановить только подключённую задачу и записать метку");
             tray = new NotifyIcon { Icon = Icon, Text = "PC Pulse", ContextMenuStrip = menu, Visible = !test };
             tray.DoubleClick += (s, e) => Restore();
@@ -308,6 +317,8 @@ namespace Pulse
             Place(open, W - 239, H - 49, 112, 36);
             Place(rec, W - 381, H - 49, 134, 36);
             Place(info, W - 498, H - 49, 109, 36);
+            float meterWidth = (W - 84) / 4;
+            Place(cpuEnable, W - 24 - meterWidth + 15, 151, meterWidth - 30, 31);
             Invalidate();
         }
         void Restore()
@@ -383,6 +394,8 @@ namespace Pulse
         {
             paused = !paused;
             suspended = paused;
+            if (paused) DisconnectCpu();
+            UpdateCpuButton();
             rec.Glyph = paused ? Symbol.Play : Symbol.Pause;
             rec.Text = paused ? "Продолжить" : "Пауза";
             if (!paused)
@@ -423,10 +436,15 @@ namespace Pulse
             {
                 case "active": return "Работает встроенный опрос через LibreHardwareMonitor и PawnIO.";
                 case "disabled": return "Встроенный опрос выключен параметром --no-lhm.";
-                case "driver_missing": return "Для встроенного опроса CPU нужен отдельный драйвер PawnIO. Установка требует прав администратора.";
+                case "driver_missing": return "Драйвер PawnIO не установлен. Нажмите «Включить датчик» для установки.";
                 case "unsupported": return "Встроенный опрос доступен на Windows x64 с процессором Intel или AMD.";
                 case "access_denied": return "Windows отказала в доступе к датчикам CPU.";
-                case "no_data": return "Нет свежих показаний CPU. Проверьте поддержку процессора и доступ к PawnIO.";
+                case "no_data": return elevated ? "Драйвер есть, но данных CPU нет. Проверьте его работу и поддержку процессора." :
+                    "PawnIO установлен. Для чтения может потребоваться разрешение администратора.";
+                case "connecting": return "Ожидание первого показания CPU…";
+                case "reader_wait": return "Нет свежих показаний CPU. Ожидание датчика…";
+                case "reader_empty": return "После запроса доступа показаний CPU нет. Проверьте поддержку процессора и состояние драйвера.";
+                case "reader_stopped": return "Связь с процессом чтения CPU прервалась.";
                 default: return "Не удалось прочитать встроенные датчики CPU.";
             }
         }
@@ -456,16 +474,8 @@ namespace Pulse
                 "\nВентилятор  " + V(r.Fan, " об/мин") + "     GPU  " + V(r.GpuFan, " об/мин") + "     NVML  " + V(r.NvFanPercent, "%") +
                 "\n\nПрочерк означает отсутствие данных. Для дополнительных датчиков и резервного чтения CPU можно использовать HWiNFO с общей памятью." +
                 "\n\nF8 сохраняет метку без записи звука. Архив содержит имена процессов. При закрытии окна запись завершается.";
-            if (r.CpuState != "driver_missing")
-            {
-                MessageBox.Show(this, txt, "Датчики и журнал", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            txt += "\n\nОткрыть официальный сайт pawnio.eu в браузере? PC Pulse не устанавливает драйвер.";
-            if (MessageBox.Show(this, txt, "Датчики и журнал", MessageBoxButtons.YesNo,
-                MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            try { Process.Start(new ProcessStartInfo("https://pawnio.eu/") { UseShellExecute = true }); }
-            catch (Exception) { MessageBox.Show(this, "Откройте https://pawnio.eu/ в браузере.", "PawnIO"); }
+            if (MayEnableCpu) ShowCpuDialog(txt);
+            else MessageBox.Show(this, txt, "Датчики и журнал", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         string Flag(int x) => x < 0 ? "—" : x == 0 ? "нет" : "да";
         System.Windows.Forms.Timer deadline;
@@ -523,7 +533,7 @@ namespace Pulse
                     try
                     {
                         if (reader == null)
-                            reader = new Sensors(!quietGpu, !noLibre);
+                            reader = new Sensors(!quietGpu, !noLibre, () => cpuChannel);
                         var r = reader.Read();
                         if (done.WaitOne(0))
                             break;
@@ -550,7 +560,7 @@ namespace Pulse
                         if (done.WaitOne(0))
                             break;
                         suspended = true;
-                        BeginInvoke(new Action(() => { failure = "Сбой записи"; paused = true; rec.Glyph = Symbol.Play; rec.Text = "Продолжить"; Note("ERROR", ex is IOException ? "Проверьте папку журнала и место на диске" : "Сбой чтения датчиков", red); Notify("Запись остановлена", ex.Message); }));
+                        BeginInvoke(new Action(() => { failure = "Сбой записи"; paused = true; DisconnectCpu(); UpdateCpuButton(); rec.Glyph = Symbol.Play; rec.Text = "Продолжить"; Note("ERROR", ex is IOException ? "Проверьте папку журнала и место на диске" : "Сбой чтения датчиков", red); Notify("Запись остановлена", ex.Message); }));
                     }
                     done.WaitOne((int)Math.Max(60, 1000 - timer.ElapsedMilliseconds));
                 }
@@ -565,6 +575,9 @@ namespace Pulse
             failure = "";
             var old = last;
             last = r;
+            UpdateCpuButton();
+            if (old?.CpuState != r.CpuState && (r.CpuState == "reader_empty" || r.CpuState == "reader_stopped"))
+                Note("SENSOR", r.CpuState == "reader_empty" ? "Нет показаний CPU" : "Потеряна связь с датчиком CPU", orange);
             runningSamples++;
             readings.Enqueue(r);
             while (readings.Count > 121)
@@ -625,6 +638,7 @@ namespace Pulse
             deadline?.Stop();
             deadline?.Dispose();
             closing = true;
+            DisconnectCpu();
             done.Set();
             tray.Visible = false;
             if (worker != null)
@@ -758,7 +772,7 @@ namespace Pulse
                 (a.CpuState == "driver_missing" ? "PawnIO  ·  «Датчики»" : "См. «Датчики»") :
                 "Пик " + V(peakTemp, " °C") + "   •   " + (a.Thermal == 1 ? "Ограничение" :
                 a.CpuSource == "LibreHardwareMonitor" ? "Встроенный" : "HWiNFO");
-            Meter(g, 3, "Температура CPU", V(hot, " °C"), cpuFoot, hot >= 80 ? red : orange, hot);
+            Meter(g, 3, "Температура CPU", V(hot, " °C"), showCpuAction ? "" : cpuFoot, hot >= 80 ? red : orange, hot);
             float cb = ChartBottom, top = 248, baseY = cb - 29, x0 = 75, span = W - x0 - 51;
             Card(g, 24, 203, W - 48, cb - 203);
             T(g, "Последние 2 минуты", 42, 209, 290, 34, 17, ink, true);

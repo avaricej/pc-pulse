@@ -78,8 +78,10 @@ namespace Pulse
         readonly Nvidia nv;
         readonly Hardware hw = new Hardware();
         readonly CpuMonitor cpu;
-        public Sensors(bool readGpu, bool readCpu = true)
+        readonly Func<CpuChannel> channel;
+        public Sensors(bool readGpu, bool readCpu = true, Func<CpuChannel> channel = null)
         {
+            this.channel = readCpu ? channel : null;
             cpu = new CpuMonitor(readCpu);
             if (readGpu)
                 nv = new Nvidia();
@@ -220,7 +222,7 @@ namespace Pulse
             if (nv != null)
                 nv.Read(r);
             hw.Read(r);
-            cpu.Apply(r);
+            cpu.Apply(r, channel?.Invoke());
             r.Check();
             return r;
         }

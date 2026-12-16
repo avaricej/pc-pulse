@@ -95,12 +95,39 @@ namespace Pulse
                         button.DrawToBitmap(image, new Rectangle(Point.Empty, button.Size));
                         foreach (int x in new[] { 0, button.Width - 1 })
                         foreach (int y in new[] { 0, button.Height - 1 })
-                            if (image.GetPixel(x, y).ToArgb() != BackColor.ToArgb())
+                            if (image.GetPixel(x, y).ToArgb() != button.BackColor.ToArgb())
                                 throw new InvalidOperationException("Button corner: " + button.Text);
                     }
                 }
                 if (factor == 1.5f)
+                {
                     SaveExample(Path.Combine(Program.Home, "preview-compact.png"), true);
+                    paused = false;
+                    showCpuAction = true;
+                    rec.Text = "Пауза";
+                    rec.Glyph = Symbol.Pause;
+                    SaveExample(Path.Combine(Program.Home, "preview-enable.png"), false);
+                }
+                foreach (bool install in new[] { false, true })
+                using (var dlg = CpuSetup.Prompt(install, false, factor))
+                {
+                    foreach (Control widget in dlg.Controls)
+                    {
+                        if (!dlg.ClientRectangle.Contains(widget.Bounds))
+                            throw new InvalidOperationException("Dialog bounds: " + widget.Text);
+                        if (widget is Label && TextRenderer.MeasureText(widget.Text, widget.Font,
+                                new Size(widget.Width, int.MaxValue), TextFormatFlags.WordBreak).Height > widget.Height)
+                            throw new InvalidOperationException("Dialog text: " + widget.Text);
+                    }
+                    if (factor != 1.25f) continue;
+                    dlg.FormBorderStyle = FormBorderStyle.None;
+                    using (var stamp = new Bitmap(dlg.Width, dlg.Height))
+                    {
+                        dlg.DrawToBitmap(stamp, new Rectangle(Point.Empty, dlg.Size));
+                        foreach (Control c in dlg.Controls) c.DrawToBitmap(stamp, c.Bounds);
+                        stamp.Save(Path.Combine(Program.Home, install ? "preview-install.png" : "preview-access.png"), ImageFormat.Png);
+                    }
+                }
             }
         }
         void SaveExample(string destination, bool withStop)
@@ -109,7 +136,7 @@ namespace Pulse
             {
                 DrawToBitmap(bmp, new Rectangle(Point.Empty, Size));
                 foreach (Control b in Controls)
-                if (withStop || b != emergency)
+                if ((withStop || b != emergency) && (showCpuAction || b != cpuEnable))
                     b.DrawToBitmap(bmp, b.Bounds);
                 bmp.Save(destination, ImageFormat.Png);
             }
