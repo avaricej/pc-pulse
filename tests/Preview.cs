@@ -56,11 +56,55 @@ namespace Pulse
             notes.Add(Tuple.Create(end.AddSeconds(-10), "Архив ZIP сохранён", teal));
             notes.Add(Tuple.Create(end.AddSeconds(-42), "Отмечен шум", orange));
             notes.Add(Tuple.Create(end.AddMinutes(-8), "Начало записи", teal));
+            SaveExample(destination, false);
+            // Exercise the small-window layout without connecting to a job or starting the sampler.
+            paused = true;
+            rec.Text = "Продолжить";
+            rec.Glyph = Symbol.Play;
+            foreach (var point in readings)
+            {
+                point.CpuT = point.CoreT = point.Spot = point.MemoryT = point.Fan = -1;
+                point.Hw = "";
+            }
+            peakTemp = -1;
+            foreach (var factor in new[] { 1f, 1.25f, 1.5f, 1.75f, 2f })
+            {
+                scale = factor;
+                ClientSize = new Size(Px(906), Px(600));
+                Arrange();
+                emergency.Visible = true;
+                emergency.Enabled = true;
+                if (emergency.Left < Px(396) || info.Left < Px(398))
+                    throw new InvalidOperationException("Status and actions overlap");
+                foreach (Control button in Controls)
+                {
+                    if (!ClientRectangle.Contains(button.Bounds))
+                        throw new InvalidOperationException("Clipped action: " + button.Text);
+                    foreach (Control other in Controls)
+                        if (button != other && other.Bounds.IntersectsWith(button.Bounds))
+                            throw new InvalidOperationException("Overlapping actions: " + button.Text);
+
+                    using (var image = new Bitmap(button.Width, button.Height))
+                    {
+                        using (var g = Graphics.FromImage(image)) g.Clear(Color.Black);
+                        button.DrawToBitmap(image, new Rectangle(Point.Empty, button.Size));
+                        foreach (int x in new[] { 0, button.Width - 1 })
+                        foreach (int y in new[] { 0, button.Height - 1 })
+                            if (image.GetPixel(x, y).ToArgb() != BackColor.ToArgb())
+                                throw new InvalidOperationException("Button corner: " + button.Text);
+                    }
+                }
+                if (factor == 1.5f)
+                    SaveExample(Path.Combine(Program.Home, "preview-compact.png"), true);
+            }
+        }
+        void SaveExample(string destination, bool withStop)
+        {
             using (var bmp = new Bitmap(Width, Height))
             {
                 DrawToBitmap(bmp, new Rectangle(Point.Empty, Size));
                 foreach (Control b in Controls)
-                if (b != emergency)
+                if (withStop || b != emergency)
                     b.DrawToBitmap(bmp, b.Bounds);
                 bmp.Save(destination, ImageFormat.Png);
             }

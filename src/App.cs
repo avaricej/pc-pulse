@@ -14,9 +14,9 @@ using System.Reflection;
 [assembly: AssemblyTitle("PC Pulse")]
 [assembly: AssemblyProduct("PC Pulse")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 avaricej")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
 namespace Pulse
 {
     static class Program
@@ -66,14 +66,20 @@ namespace Pulse
             return p;
         }
     }
+    enum Symbol { Flag, Download, Sensors, Pause, Play, Folder, Tray, Stop }
+
     sealed class ActionButton : Button
     {
-        readonly Color fill; readonly bool light;
-        bool hover;
-        public ActionButton(string caption, string color)
+        readonly Color fill;
+        readonly bool light;
+        bool hover, keyDown;
+        public float UiScale { get; set; } = 1f;
+        public Symbol Glyph { get; set; }
+
+        public ActionButton(string caption, string color, Symbol glyph)
         {
             Text = caption;
-            AccessibleName = caption;
+            Glyph = glyph;
             fill = Art.C(color);
             light = color == "FFFFFF";
             FlatStyle = FlatStyle.Flat;
@@ -81,36 +87,120 @@ namespace Pulse
             Cursor = Cursors.Hand;
             DoubleBuffered = true;
             UseVisualStyleBackColor = false;
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
             BackColor = Art.C("F2F5F9");
+            SetStyle(ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         }
-        protected override void OnMouseEnter(EventArgs e)
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+        protected override void OnKeyDown(KeyEventArgs e)
         {
-            hover = true;
-            Invalidate();
-            base.OnMouseEnter(e);
+            if (e.KeyCode == Keys.Space) { keyDown = true; Invalidate(); }
+            base.OnKeyDown(e);
         }
-        protected override void OnMouseLeave(EventArgs e)
+        protected override void OnKeyUp(KeyEventArgs e)
         {
-            hover = false;
-            Invalidate();
-            base.OnMouseLeave(e);
+            if (e.KeyCode == Keys.Space) { keyDown = false; Invalidate(); }
+            base.OnKeyUp(e);
         }
+        protected override void OnLostFocus(EventArgs e) { keyDown = false; base.OnLostFocus(e); Invalidate(); }
+
+        void IconAt(Graphics g, Color color, float x, float y)
+        {
+            var state = g.Save();
+            g.TranslateTransform(x, y);
+            using (var p = new Pen(color, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                switch (Glyph)
+                {
+                    case Symbol.Flag:
+                        g.DrawLine(p, 3, 1, 3, 15);
+                        g.DrawLines(p, new[] { new Point(3,2), new Point(13,2), new Point(11,6), new Point(13,10), new Point(3,10) });
+                        break;
+                    case Symbol.Download:
+                        g.DrawLine(p, 8, 1, 8, 10);
+                        g.DrawLines(p, new[] { new Point(4,6), new Point(8,10), new Point(12,6) });
+                        g.DrawLines(p, new[] { new Point(1,11), new Point(1,14), new Point(15,14), new Point(15,11) });
+                        break;
+                    case Symbol.Sensors:
+                        g.DrawLines(p, new[] { new Point(1,8), new Point(4,8), new Point(6,2), new Point(10,14), new Point(12,8), new Point(15,8) });
+                        break;
+                    case Symbol.Pause:
+                        p.Width = 2.6f;
+                        g.DrawLine(p, 5, 3, 5, 13);
+                        g.DrawLine(p, 11, 3, 11, 13);
+                        break;
+                    case Symbol.Play:
+                        g.DrawPolygon(p, new[] { new Point(4,2), new Point(14,8), new Point(4,14) });
+                        break;
+                    case Symbol.Folder:
+                        g.DrawPolygon(p, new[] { new Point(1,3), new Point(6,3), new Point(8,5), new Point(15,5), new Point(15,14), new Point(1,14) });
+                        break;
+                    case Symbol.Tray:
+                        g.DrawLines(p, new[] { new Point(3,5), new Point(8,10), new Point(13,5) });
+                        g.DrawLine(p, 2, 14, 14, 14);
+                        break;
+                    case Symbol.Stop:
+                        g.DrawRectangle(p, 3, 3, 10, 10);
+                        break;
+                }
+            }
+            g.Restore(state);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
+            // Flat Button can skip background erasure. Paint every pixel, including the four corners.
+            g.Clear(Parent?.BackColor ?? BackColor);
+            if (Width < 2 || Height < 2) return;
+            var state = g.Save();
+            g.ScaleTransform(UiScale, UiScale);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var p = Art.Round(new RectangleF(1, 1, Width - 2, Height - 2), 8 * g.DpiX / 96))
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            float w = Width / UiScale, h = Height / UiScale;
+            bool pressed = Enabled && (keyDown || (Capture && hover && MouseButtons == MouseButtons.Left));
+            Color bg = !Enabled ? Art.C("E1E7EE") :
+                light ? Art.C(pressed ? "DCE8F6" : hover ? "EDF5FF" : "FFFFFF") :
+                pressed ? ControlPaint.Dark(fill, .13f) : hover ? ControlPaint.Light(fill, .08f) : fill;
+            Color fg = !Enabled ? Art.C("62768B") : light ? Art.C("233C59") : Color.White;
+            using (var shape = Art.Round(new RectangleF(.65f, .65f, w - 1.3f, h - 1.3f), 8))
+            using (var brush = new SolidBrush(bg))
             {
-                using (var b = new SolidBrush(!Enabled ? Art.C("D7DFEA") : hover ? (light ? Art.C("F1F5F9") : ControlPaint.Light(fill, .13f)) : fill))
-                    g.FillPath(b, p);
+                g.FillPath(brush, shape);
                 if (light)
-                using (var pen = new Pen(Art.C("CFD9E4")))
-                    g.DrawPath(pen, p);
+                using (var pen = new Pen(Art.C(hover && Enabled ? "8CAED4" : "C8D6E6")))
+                    g.DrawPath(pen, shape);
             }
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, !Enabled ? Art.C("69798E") : light ? Art.C("253C57") : Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             if (Focused && ShowFocusCues)
-                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -5, -5));
+            using (var ring = Art.Round(new RectangleF(3, 3, w - 6, h - 6), 6))
+            using (var pen = new Pen(light ? Art.C("2563D9") : Color.White, 1.4f))
+                g.DrawPath(pen, ring);
+
+            bool shortcut = Glyph == Symbol.Flag;
+            float center = h / 2 + (pressed ? 1 : 0);
+            using (var font = new Font("Segoe UI", 13, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var brush = new SolidBrush(fg))
+            using (var sf = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+            {
+                float label = Math.Min(w - (shortcut ? 70 : 38), (float)Math.Ceiling(g.MeasureString(Text, font).Width));
+                float x = (w - label - 22 - (shortcut ? 32 : 0)) / 2;
+                IconAt(g, fg, x, center - 8);
+                g.DrawString(Text, font, brush, new RectangleF(x + 22, center - 12, label, 24), sf);
+                if (shortcut)
+                {
+                    var badge = new RectangleF(w - x - 25, center - 10, 25, 20);
+                    using (var shape = Art.Round(badge, 4))
+                    using (var key = new Font("Segoe UI", 11, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var border = new Pen(Color.FromArgb(145, fg)))
+                    {
+                        g.DrawPath(border, shape);
+                        sf.Alignment = StringAlignment.Center;
+                        g.DrawString("F8", key, brush, badge, sf);
+                    }
+                }
+            }
+            g.Restore(state);
         }
     }
     sealed partial class PanelForm : Form
@@ -131,9 +221,9 @@ namespace Pulse
         double peakCpu = -1, peakTemp = -1, peakGpu = -1;
         readonly ManualResetEvent done = new ManualResetEvent(false); Thread worker;
         volatile bool suspended = false;
-        ActionButton Btn(string text, string color, Action a, string help)
+        ActionButton Btn(string text, string color, Symbol glyph, Action a, string help)
         {
-            var b = new ActionButton(text, color);
+            var b = new ActionButton(text, color, glyph);
             b.Click += (o, e) => a();
             Controls.Add(b);
             tip.SetToolTip(b, help);
@@ -159,13 +249,14 @@ namespace Pulse
             MinimumSize = new Size(Px(906) + 16, Px(600) + 40);
             ClientSize = new Size(Math.Min(Px(1080), area.Width - 24), Math.Min(Px(726), area.Height - 52));
             StartPosition = FormStartPosition.CenterScreen;
-            marker = Btn("Отметить шум   F8", "087664", Mark, "Отметить момент в журнале. F8 работает, когда окно активно.");
-            zip = Btn("Сохранить ZIP", "1C3859", Export, "Сохранить последние 15 минут наблюдений в локальный архив");
-            open = Btn("Журналы", "FFFFFF", Folder, "Открыть папку текущего сеанса");
-            rec = Btn("Пауза", "FFFFFF", Pause, "Приостановить или продолжить сбор показаний. Приложения продолжат работать.");
-            hide = Btn("В трей", "FFFFFF", HideToTray, "Скрыть окно и продолжить запись в фоне");
-            info = Btn("Датчики", "FFFFFF", Details, "Подробные данные, источники и ограничения");
-            emergency = Btn("Стоп задачи", "B42634", RequestStop, "Остановить только подключённую задачу и записать метку");
+            marker = Btn("Отметить шум", "087664", Symbol.Flag, Mark, "Отметить момент в журнале. F8 работает, когда окно активно.");
+            marker.AccessibleName = "Отметить шум, F8";
+            zip = Btn("Сохранить ZIP", "1C3859", Symbol.Download, Export, "Сохранить последние 15 минут наблюдений в локальный архив");
+            open = Btn("Журналы", "FFFFFF", Symbol.Folder, Folder, "Открыть папку текущего сеанса");
+            rec = Btn("Пауза", "FFFFFF", Symbol.Pause, Pause, "Приостановить или продолжить сбор показаний. Приложения продолжат работать.");
+            hide = Btn("В трей", "FFFFFF", Symbol.Tray, HideToTray, "Скрыть окно и продолжить запись в фоне");
+            info = Btn("Датчики", "FFFFFF", Symbol.Sensors, Details, "Подробные данные, источники и ограничения");
+            emergency = Btn("Стоп задачи", "B42634", Symbol.Stop, RequestStop, "Остановить только подключённую задачу и записать метку");
             tray = new NotifyIcon { Icon = Icon, Text = "PC Pulse", ContextMenuStrip = menu, Visible = !test };
             tray.DoubleClick += (s, e) => Restore();
             menu.Items.Add("Открыть PC Pulse", null, (s, e) => Restore());
@@ -191,23 +282,24 @@ namespace Pulse
         float H => ClientSize.Height / scale;
         float Split => (float)Math.Round(W * .615);
         float ChartBottom => Math.Min(387, Math.Max(326, H * .52f));
-        void Place(Control b, float x, float y, float w, float h = 37)
+        void Place(ActionButton b, float x, float y, float w, float h = 37)
         {
-            b.SetBounds(Px(x), Px(y), Px(w), Px(h));
+            b.UiScale = scale;
+            b.SetBounds(Px(x), Px(y), Px(x + w) - Px(x), Px(y + h) - Px(y));
         }
         void Arrange()
         {
             if (emergency == null)
                 return;
-            Place(zip, W - 164, 17, 140, 40);
-            Place(marker, W - 339, 17, 165, 40);
-            Place(emergency, W - 482, 17, 134, 40);
+            Place(zip, W - 174, 17, 150, 40);
+            Place(marker, W - 358, 17, 174, 40);
+            Place(emergency, W - 504, 17, 136, 40);
             emergency.Visible = link.Linked;
             emergency.Enabled = trayStop.Enabled = link.Active;
-            Place(hide, W - 108, H - 48, 84, 32);
-            Place(open, W - 219, H - 48, 104, 32);
-            Place(rec, W - 355, H - 48, 129, 32);
-            Place(info, W - 457, H - 48, 95, 32);
+            Place(hide, W - 119, H - 49, 95, 36);
+            Place(open, W - 239, H - 49, 112, 36);
+            Place(rec, W - 381, H - 49, 134, 36);
+            Place(info, W - 498, H - 49, 109, 36);
             Invalidate();
         }
         void Restore()
@@ -283,6 +375,7 @@ namespace Pulse
         {
             paused = !paused;
             suspended = paused;
+            rec.Glyph = paused ? Symbol.Play : Symbol.Pause;
             rec.Text = paused ? "Продолжить" : "Пауза";
             if (!paused)
             {
@@ -414,7 +507,7 @@ namespace Pulse
                         if (done.WaitOne(0))
                             break;
                         suspended = true;
-                        BeginInvoke(new Action(() => { failure = "Сбой записи"; paused = true; rec.Text = "Продолжить"; Note("ERROR", ex is IOException ? "Проверьте папку журнала и место на диске" : "Сбой чтения датчиков", red); Notify("Запись остановлена", ex.Message); }));
+                        BeginInvoke(new Action(() => { failure = "Сбой записи"; paused = true; rec.Glyph = Symbol.Play; rec.Text = "Продолжить"; Note("ERROR", ex is IOException ? "Проверьте папку журнала и место на диске" : "Сбой чтения датчиков", red); Notify("Запись остановлена", ex.Message); }));
                     }
                     done.WaitOne((int)Math.Max(60, 1000 - timer.ElapsedMilliseconds));
                 }
@@ -543,11 +636,11 @@ namespace Pulse
             Card(g, x, 78, width, 113);
             Dot(g, x + 17, 96, 8, col);
             T(g, title, x + 31, 86, width - 39, 26, 14, muted, true);
-            T(g, value, x + 15, 107, width - 23, 43, 30, ink, true);
+            T(g, value == "—" ? "Нет данных" : value, x + 15, 107, width - 23, 43, value == "—" ? 20 : 30, value == "—" ? muted : ink, true);
             T(g, foot, x + 16, 147, width - 24, 24, 13, muted);
+            if (n < 0) return;
             Box(g, x + 18, 176, width - 36, 4, Art.C("E8EEF6"));
-            if (n >= 0)
-                Box(g, x + 18, 176, (width - 36) * (float)Math.Min(1, n / 100), 4, col);
+            Box(g, x + 18, 176, (width - 36) * (float)Math.Min(1, n / 100), 4, col);
         }
         void Trace(Graphics g, Func<Sample, double> key, Color c, float x, float y, float w, float h)
         {
@@ -591,13 +684,22 @@ namespace Pulse
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var a = last ?? new Sample();
-            g.DrawIcon(Icon, new Rectangle(24, 15, 43, 43));
-            T(g, "PC Pulse", 77, 10, 155, 32, 23, ink, true);
-            T(g, "Локальный монитор", 78, 39, 161, 20, 12, muted);
+            // Draw in the same logical coordinates as the heading, including at high DPI.
+            using (var logo = Art.Round(new RectangleF(24, 15, 44, 44), 11))
+            using (var pulse = new Pen(Art.C("53F4D0"), 2.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                g.FillPath(Brushes.MidnightBlue, logo);
+                g.DrawLines(pulse, new[] { new Point(31,37), new Point(37,37), new Point(41,26), new Point(48,48), new Point(53,33), new Point(56,37), new Point(61,37) });
+            }
+            T(g, "PC Pulse", 77, 11, 138, 30, 22, ink, true);
+            T(g, "Локальный монитор", 78, 38, 138, 20, 12, muted);
             Color status = failure != "" ? red : paused ? orange : teal;
-            Dot(g, 246, 33, 9, status);
+            using (var badge = Art.Round(new RectangleF(220, 21, 171, 32), 16))
+            using (var tint = new SolidBrush(failure != "" ? Art.C("FCE6E8") : paused ? Art.C("FDECD8") : Art.C("DDF4ED")))
+                g.FillPath(tint, badge);
+            Dot(g, 233, 33, 8, status);
             string elapsed = (DateTimeOffset.Now - started).ToString(@"hh\:mm\:ss");
-            T(g, failure != "" ? failure : paused ? "Пауза" : last == null ? "Запуск…" : "Запись   " + elapsed, 261, 21, 170, 31, 14, status, true);
+            T(g, failure != "" ? failure : paused ? "Пауза" : last == null ? "Запуск…" : "Запись   " + elapsed, 246, 21, 142, 32, 13, status, true);
             double hot = Math.Max(a.CoreT, a.CpuT);
             Meter(g, 0, "Процессор", V(a.Cpu, "%"), "Пик " + V(peakCpu, "%") + (a.CpuW < 0 ? "" : "    •    " + V(a.CpuW, " Вт", 1)), blue, a.Cpu);
             Meter(g, 1, "Видеокарта", V(a.Gpu, "%"), a.GpuSource == "—" ? "Нет данных GPU" : V(a.GpuT, " °C") + "    •    " + V(a.GpuW, " Вт", 1), teal, a.Gpu);
@@ -606,9 +708,11 @@ namespace Pulse
             float cb = ChartBottom, top = 248, baseY = cb - 29, x0 = 75, span = W - x0 - 51;
             Card(g, 24, 203, W - 48, cb - 203);
             T(g, "Последние 2 минуты", 42, 209, 290, 34, 17, ink, true);
-            Legend(g, W - 363, "CPU, %", blue);
-            Legend(g, W - 275, "GPU, %", teal);
-            Legend(g, W - 188, "CPU, °C", orange);
+            bool hasTemperature = readings.Any(r => r.CoreT >= 0 || r.CpuT >= 0);
+            float legendX = W - (hasTemperature ? 300 : 212);
+            Legend(g, legendX, "CPU, %", blue);
+            Legend(g, legendX + 88, "GPU, %", teal);
+            if (hasTemperature) Legend(g, legendX + 176, "CPU, °C", orange);
             for (int i = 0; i <= 2; i++)
             {
                 float y = top + i * (baseY - top) / 2;
@@ -658,20 +762,20 @@ namespace Pulse
             if (rows.Count == 0)
                 T(g, "Собираю показания…", 43, y0 + 76, w - 51, 35, 14, muted);
             float sx = Split + 24, sw = W - sx - 41;
-            T(g, "События", sx, y0 + 6, sw, 32, 17, ink, true);
+            T(g, "События", sx, y0 + 5, sw, 32, 17, ink, true);
             for (int i = 0; i < Math.Min(notes.Count, (int)((height - 108) / 32)); i++)
             {
                 var note = notes[i];
                 float y = y0 + 41 + i * 32;
-                Dot(g, sx, y + 11, 8, note.Item3);
-                T(g, note.Item1.ToString("HH:mm:ss"), sx + 14, y, 67, 29, 12, muted);
+                Dot(g, sx + 3, y + 11, 8, note.Item3);
+                T(g, note.Item1.ToString("HH:mm:ss"), sx + 16, y, 67, 29, 12, muted);
                 T(g, note.Item2, sx + 84, y, sw - 84, 29, 13, note.Item3 == red ? red : ink, note.Item3 == red);
             }
             Box(g, sx, y0 + height - 63, sw, 1, edge);
             T(g, "Вентилятор    " + (a.Fan >= 0 ? V(a.Fan, " об/мин") : a.GpuFan >= 0 ? "GPU " + V(a.GpuFan, " об/мин") : a.NvFanPercent >= 0 ? "GPU " + V(a.NvFanPercent, "%") : "нет данных об оборотах"), sx, y0 + height - 58, sw, 25, 13, muted);
             T(g, "Горячая точка GPU  " + V(a.Spot, " °C") + "     Память  " + V(a.MemoryT, " °C"), sx, y0 + height - 34, sw, 24, 13, muted);
             string hw = a.Hw == "ok" ? "HWiNFO подключена" : a.Hw == "stale" ? "HWiNFO: данные устарели" : "HWiNFO недоступна";
-            T(g, "Локально    •    " + hw + "    •    " + (a.GpuSource == "—" ? "Без GPU" : a.GpuSource), 26, H - 50, W - 488, 36, 13, muted);
+            T(g, "Локально    •    " + hw + "    •    " + (a.GpuSource == "—" ? "Без GPU" : a.GpuSource), 24, H - 49, W - 538, 36, 12, muted);
         }
     }
 }
