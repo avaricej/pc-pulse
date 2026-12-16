@@ -1,6 +1,7 @@
 /out/
 /bin/
 /obj/
+/dependencies/obj/
 /artifacts/
 /.vs/
 /.idea/

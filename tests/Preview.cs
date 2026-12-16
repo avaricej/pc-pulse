@@ -39,6 +39,9 @@ namespace Pulse
                     Fan = 1750,
                     ProcessCount = 138,
                     Hw = "ok",
+                    CpuState = "active",
+                    PackageSource = "LibreHardwareMonitor",
+                    CoreSource = "LibreHardwareMonitor",
                     Thermal = 0,
                     GpuSource = "NVML 0"
                 };
@@ -65,6 +68,8 @@ namespace Pulse
             {
                 point.CpuT = point.CoreT = point.Spot = point.MemoryT = point.Fan = -1;
                 point.Hw = "";
+                point.CpuState = "driver_missing";
+                point.PackageSource = point.CoreSource = "";
             }
             peakTemp = -1;
             foreach (var factor in new[] { 1f, 1.25f, 1.5f, 1.75f, 2f })

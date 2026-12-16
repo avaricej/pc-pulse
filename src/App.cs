@@ -14,9 +14,9 @@ using System.Reflection;
 [assembly: AssemblyTitle("PC Pulse")]
 [assembly: AssemblyProduct("PC Pulse")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 avaricej")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
-[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 namespace Pulse
 {
     static class Program
@@ -30,13 +30,20 @@ namespace Pulse
             bool test = args.Contains("--test");
             try
             {
+                Embedded.Initialize();
+                if (args.Contains("--licenses"))
+                {
+                    using (var dialog = new SaveFileDialog { FileName = "THIRD-PARTY.txt", Filter = "Текст|*.txt" })
+                        if (dialog.ShowDialog() == DialogResult.OK) Embedded.SaveNotices(dialog.FileName);
+                    return;
+                }
                 var path = args.Contains("--local") || test ? Path.Combine(Home, "Logs") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCPulse", "Logs");
                 int index = Array.IndexOf(args, "--watch");
                 if (index >= 0 && index + 1 == args.Length)
                     throw new ArgumentException("Укажите папку после --watch.");
                 string name = index >= 0 ? args[index + 1] : null;
                 using (var log = new Log(path))
-                using (var w = new PanelForm(log, new Link(name), test, args.Contains("--no-nv"), args.Contains("--tray")))
+                using (var w = new PanelForm(log, new Link(name), test, args.Contains("--no-nv"), args.Contains("--tray"), args.Contains("--no-lhm")))
                     Application.Run(w);
             }
             catch (Exception ex)
@@ -210,7 +217,7 @@ namespace Pulse
         readonly Dictionary<string, Font> fonts = new Dictionary<string, Font>();
         readonly List<Tuple<DateTimeOffset, string, Color>> notes = new List<Tuple<DateTimeOffset, string, Color>>();
         readonly Queue<Sample> readings = new Queue<Sample>();
-        readonly Log log; readonly Link link; readonly bool test, quietGpu, bootTray;
+        readonly Log log; readonly Link link; readonly bool test, quietGpu, bootTray, noLibre;
         readonly NotifyIcon tray; readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly ToolTip tip = new ToolTip();
         ActionButton marker, zip, open, hide, rec, emergency, info;
@@ -229,12 +236,13 @@ namespace Pulse
             tip.SetToolTip(b, help);
             return b;
         }
-        public PanelForm(Log log, Link link, bool test, bool noNv, bool startTray)
+        public PanelForm(Log log, Link link, bool test, bool noNv, bool startTray, bool noLhm = false)
         {
             this.log = log;
             this.link = link;
             this.test = test;
             quietGpu = noNv;
+            noLibre = noLhm;
             bootTray = startTray;
             Text = "PC Pulse   •   Локальный монитор";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -409,20 +417,55 @@ namespace Pulse
             catch (Exception ex) { if (!closing) MessageBox.Show(this, ex.Message, "Ошибка сохранения"); }
             finally { saving = false; if (!closing) zip.Enabled = true; }
         }
+        string CpuStatus(Sample s)
+        {
+            switch (s.CpuState)
+            {
+                case "active": return "Работает встроенный опрос через LibreHardwareMonitor и PawnIO.";
+                case "disabled": return "Встроенный опрос выключен параметром --no-lhm.";
+                case "driver_missing": return "Для встроенного опроса CPU нужен отдельный драйвер PawnIO. Установка требует прав администратора.";
+                case "unsupported": return "Встроенный опрос доступен на Windows x64 с процессором Intel или AMD.";
+                case "access_denied": return "Windows отказала в доступе к датчикам CPU.";
+                case "no_data": return "Нет свежих показаний CPU. Проверьте поддержку процессора и доступ к PawnIO.";
+                default: return "Не удалось прочитать встроенные датчики CPU.";
+            }
+        }
+        static string From(string source) => string.IsNullOrEmpty(source) ? "" : "  ·  " + source;
         void Details()
         {
             var r = last;
             if (r == null)
                 return;
-            string txt = "ЦП  •  " + V(r.CpuT, " °C") + "     Самое горячее ядро  " + V(r.CoreT, " °C") + "     " + V(r.CpuW, " Вт") + "     Пик HWiNFO  " + V(r.CpuHwMax, " °C") +
-            "\nОграничение CPU сейчас  " + Flag(r.Thermal) + "     За сеанс HWiNFO  " + Flag(r.PastThermal) +
-            "\nGPU  •  " + r.GpuSource + "     " + V(r.GpuT, " °C") + "     " + V(r.GpuW, " Вт") + "     " + V(r.VideoRam, " МБ") + "    Резерв  " + V(r.Reserved, " МБ") +
-            "\nГорячая точка  " + V(r.Spot, " °C") + "     Память GPU  " + V(r.MemoryT, " °C") +
-            "\nВентилятор  " + V(r.Fan, " об/мин") + "     GPU  " + V(r.GpuFan, " об/мин") + "     NVML  " + V(r.NvFanPercent, "%") +
-            "\n\nНедоступные значения отмечены прочерком. Для датчиков CPU и оборотов запустите HWiNFO в режиме датчиков с включённой общей памятью. Доступность зависит от оборудования." +
-            "\n\nМетка F8 не записывает звук. Архив ZIP содержит время и имена процессов. Перед передачей проверьте архив." +
-            "\n\nКнопка «В трей» оставляет запись включённой. Закрытие окна завершает программу. Монитор не завершает другие процессы.";
-            MessageBox.Show(this, txt, "Датчики и журнал", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            string txt = CpuStatus(r) +
+                "\n\nПроцессор   " + V(r.CpuT, " °C") + From(r.PackageSource) +
+                "\nСамое горячее ядро   " + V(r.CoreT, " °C") + From(r.CoreSource) +
+                "\nМощность   " + V(r.CpuW, " Вт", 1) + From(r.PowerSource);
+            if (r.PerCore.Length > 0)
+            {
+                var cores = r.PerCore.Split(new[] { " | " }, StringSplitOptions.RemoveEmptyEntries);
+                txt += "\n\nТемпература ядер, °C";
+                for (int i = 0; i < Math.Min(24, cores.Length); i++)
+                    txt += (i % 3 == 0 ? "\n" : "      ") + cores[i].Replace("=", "   ");
+                if (cores.Length > 24) txt += "\nВсе ядра записаны в system.csv.";
+            }
+            if (r.Hw == "ok")
+                txt += "\n\nПик HWiNFO   " + V(r.CpuHwMax, " °C") + "     Ограничение CPU сейчас   " +
+                    Flag(r.Thermal) + "     За сеанс   " + Flag(r.PastThermal);
+            txt += "\n\nGPU  •  " + r.GpuSource + "     " + V(r.GpuT, " °C") + "     " + V(r.GpuW, " Вт") + "     " + V(r.VideoRam, " МБ") + "    Резерв  " + V(r.Reserved, " МБ") +
+                "\nГорячая точка  " + V(r.Spot, " °C") + "     Память GPU  " + V(r.MemoryT, " °C") +
+                "\nВентилятор  " + V(r.Fan, " об/мин") + "     GPU  " + V(r.GpuFan, " об/мин") + "     NVML  " + V(r.NvFanPercent, "%") +
+                "\n\nПрочерк означает отсутствие данных. Для дополнительных датчиков и резервного чтения CPU можно использовать HWiNFO с общей памятью." +
+                "\n\nF8 сохраняет метку без записи звука. Архив содержит имена процессов. При закрытии окна запись завершается.";
+            if (r.CpuState != "driver_missing")
+            {
+                MessageBox.Show(this, txt, "Датчики и журнал", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            txt += "\n\nОткрыть официальный сайт pawnio.eu в браузере? PC Pulse не устанавливает драйвер.";
+            if (MessageBox.Show(this, txt, "Датчики и журнал", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            try { Process.Start(new ProcessStartInfo("https://pawnio.eu/") { UseShellExecute = true }); }
+            catch (Exception) { MessageBox.Show(this, "Откройте https://pawnio.eu/ в браузере.", "PawnIO"); }
         }
         string Flag(int x) => x < 0 ? "—" : x == 0 ? "нет" : "да";
         System.Windows.Forms.Timer deadline;
@@ -480,7 +523,7 @@ namespace Pulse
                     try
                     {
                         if (reader == null)
-                            reader = new Sensors(!quietGpu);
+                            reader = new Sensors(!quietGpu, !noLibre);
                         var r = reader.Read();
                         if (done.WaitOne(0))
                             break;
@@ -531,6 +574,13 @@ namespace Pulse
             peakGpu = Math.Max(peakGpu, r.Gpu);
             if (old != null && old.Hw == "ok" && (r.Hw == "off" || r.Hw == "stale"))
                 Note("SENSOR", "Нет свежих данных HWiNFO", orange);
+            if (old != null && old.CpuSource != r.CpuSource)
+            {
+                if (r.CpuSource == "")
+                    Note("SENSOR", "Температура CPU недоступна", orange);
+                else
+                    Note("SENSOR", "Температура CPU · " + r.CpuSource, teal);
+            }
             if (r.Alert != "" && r.Alert != priorAlert)
             {
                 Note("WARNING", r.Alert, r.Critical ? red : orange);
@@ -704,7 +754,11 @@ namespace Pulse
             Meter(g, 0, "Процессор", V(a.Cpu, "%"), "Пик " + V(peakCpu, "%") + (a.CpuW < 0 ? "" : "    •    " + V(a.CpuW, " Вт", 1)), blue, a.Cpu);
             Meter(g, 1, "Видеокарта", V(a.Gpu, "%"), a.GpuSource == "—" ? "Нет данных GPU" : V(a.GpuT, " °C") + "    •    " + V(a.GpuW, " Вт", 1), teal, a.Gpu);
             Meter(g, 2, "Память", last == null ? "—" : V(a.Ram, "%"), last == null ? "Подключение…" : "Свободно " + V(a.FreeMb / 1024, " ГБ", 1), violet, a.Ram);
-            Meter(g, 3, "Температура CPU", V(hot, " °C"), hot < 0 ? "Нужен датчик HWiNFO" : "Пик " + V(peakTemp, " °C") + "   •   " + (a.Thermal == 1 ? "Ограничение" : a.Thermal < 0 ? "Нет флага" : "Без сигнала"), hot >= 80 ? red : orange, hot);
+            string cpuFoot = last == null ? "Подключение…" : hot < 0 ?
+                (a.CpuState == "driver_missing" ? "PawnIO  ·  «Датчики»" : "См. «Датчики»") :
+                "Пик " + V(peakTemp, " °C") + "   •   " + (a.Thermal == 1 ? "Ограничение" :
+                a.CpuSource == "LibreHardwareMonitor" ? "Встроенный" : "HWiNFO");
+            Meter(g, 3, "Температура CPU", V(hot, " °C"), cpuFoot, hot >= 80 ? red : orange, hot);
             float cb = ChartBottom, top = 248, baseY = cb - 29, x0 = 75, span = W - x0 - 51;
             Card(g, 24, 203, W - 48, cb - 203);
             T(g, "Последние 2 минуты", 42, 209, 290, 34, 17, ink, true);
@@ -774,7 +828,8 @@ namespace Pulse
             Box(g, sx, y0 + height - 63, sw, 1, edge);
             T(g, "Вентилятор    " + (a.Fan >= 0 ? V(a.Fan, " об/мин") : a.GpuFan >= 0 ? "GPU " + V(a.GpuFan, " об/мин") : a.NvFanPercent >= 0 ? "GPU " + V(a.NvFanPercent, "%") : "нет данных об оборотах"), sx, y0 + height - 58, sw, 25, 13, muted);
             T(g, "Горячая точка GPU  " + V(a.Spot, " °C") + "     Память  " + V(a.MemoryT, " °C"), sx, y0 + height - 34, sw, 24, 13, muted);
-            string hw = a.Hw == "ok" ? "HWiNFO подключена" : a.Hw == "stale" ? "HWiNFO: данные устарели" : "HWiNFO недоступна";
+            string hw = a.CpuState == "active" ? "CPU · PawnIO" :
+                a.Hw == "ok" ? "HWiNFO подключена" : a.Hw == "stale" ? "HWiNFO устарела" : "CPU · " + (hot < 0 ? "нет датчика" : "HWiNFO");
             T(g, "Локально    •    " + hw + "    •    " + (a.GpuSource == "—" ? "Без GPU" : a.GpuSource), 24, H - 49, W - 538, 36, 12, muted);
         }
     }

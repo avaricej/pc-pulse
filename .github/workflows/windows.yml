@@ -54,4 +54,9 @@ jobs:
         run: |
           $v = (Get-Item 'out/PCPulse.exe').VersionInfo.ProductVersion
           $archive = "out/PCPulse-$v-windows.zip"
-          gh release create "$env:GITHUB_REF_NAME" --verify-tag --title "PC Pulse $v" --notes-file docs/release.md "$archive" out/PCPulse.exe out/SHA256SUMS.txt
+          $modules = 'out/PawnIO.Modules-0.2.2-source.zip'
+          Invoke-WebRequest -Uri 'https://codeload.github.com/namazso/PawnIO.Modules/zip/e12a858d952461ee2e919897cacbff7f905fe370' -OutFile $modules
+          $hash = (Get-FileHash -LiteralPath $modules -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne 'bf64a7dd05f5d634fe2b38ade90e82d7e4fc4bb97958cdc2275806f215d31cf7') { throw 'Unexpected module source archive' }
+          Add-Content -LiteralPath out/SHA256SUMS.txt -Value "$hash  PawnIO.Modules-0.2.2-source.zip" -Encoding ascii
+          gh release create "$env:GITHUB_REF_NAME" --verify-tag --title "PC Pulse $v" --notes-file docs/release.md "$archive" out/PCPulse.exe out/SHA256SUMS.txt "$modules"

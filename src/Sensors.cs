@@ -24,6 +24,8 @@ namespace Pulse
         public double Seconds, Cpu = -1, Ram, TotalMb, FreeMb, CpuT = -1, CpuHwMax = -1, CoreT = -1, CpuW = -1, Gpu = -1, GpuT = -1, GpuW = -1, VideoRam = -1, Reserved = -1, LegacyRam = -1, Spot = -1, MemoryT = -1, Fan = -1, GpuFan = -1, NvFanPercent = -1, Unattributed = -1;
         public int Thermal = -1, PastThermal = -1, GpuThermal = -1, GpuSoft = -1, GpuBrake = -1, GpuHard = -1, GpuCap = -1, Unread, ProcessCount;
         public string Hw = "off", GpuSource = "—", HotCores = "", FanName = "";
+        public string CpuState = "off", PackageSource = "", CoreSource = "", PowerSource = "", PerCore = "";
+        public string CpuSource => CoreT > CpuT ? CoreSource : PackageSource;
         public long HwStamp;
         public List<AppLoad> Processes = new List<AppLoad>(), Groups = new List<AppLoad>();
         public string Alert = "";
@@ -75,8 +77,10 @@ namespace Pulse
         long total, idle, tick;
         readonly Nvidia nv;
         readonly Hardware hw = new Hardware();
-        public Sensors(bool readGpu)
+        readonly CpuMonitor cpu;
+        public Sensors(bool readGpu, bool readCpu = true)
         {
+            cpu = new CpuMonitor(readCpu);
             if (readGpu)
                 nv = new Nvidia();
         }
@@ -216,11 +220,13 @@ namespace Pulse
             if (nv != null)
                 nv.Read(r);
             hw.Read(r);
+            cpu.Apply(r);
             r.Check();
             return r;
         }
         public void Dispose()
         {
+            cpu.Dispose();
             if (nv != null)
                 nv.Dispose();
         }

@@ -105,7 +105,8 @@ namespace Pulse
             {
                 log.Write(new Sample { At = DateTimeOffset.Now.AddMinutes(-20), Cpu = 44 });
                 log.Event("MARK", "test");
-                var r = new Sample { Cpu = 25.3, Ram = 60, VideoRam = 2760, Reserved = 180 };
+                var r = new Sample { Cpu = 25.3, Ram = 60, VideoRam = 2760, Reserved = 180,
+                    CpuT = 62, CpuState = "active", PackageSource = "LibreHardwareMonitor", PerCore = "CPU0 P-Core #1=62.5" };
                 r.Processes.Add(new AppLoad { Name = "=1+1;fake\r\nrow", Pid = 112, Cpu = 1.25, MB = 20 });
                 log.Write(r);
                 log.Save(target);
@@ -121,7 +122,8 @@ namespace Pulse
                         continue;
                     using (var reader = new StreamReader(entry.Open()))
                     {
-                        int width = reader.ReadLine().Split(';').Length;
+                        string[] columns = reader.ReadLine().Split(';');
+                        int width = columns.Length;
                         string row;
                         int count = 0;
                         while ((row = reader.ReadLine()) != null)
@@ -131,7 +133,12 @@ namespace Pulse
                             if (entry.Name == "processes.csv")
                                 Check(row.Contains(";'=1+1"), "formula escape");
                             if (entry.Name == "system.csv")
+                            {
                                 Check(row.Contains(";25.3;"), "window and invariant culture");
+                                var cells = row.Split(';');
+                                Check(cells[Array.IndexOf(columns, "cpu_package_source")] == "LibreHardwareMonitor" &&
+                                    cells[Array.IndexOf(columns, "cpu_cores_c")] == "CPU0 P-Core #1=62.5", "CPU sources in ZIP");
+                            }
                         }
                         Check(count == (entry.Name == "events.csv" ? 2 : 1), "row count");
                     }
@@ -139,8 +146,20 @@ namespace Pulse
             }
             Console.WriteLine("PASS rolling ZIP, replacement, column count, spreadsheet escaping, events");
         }
-        static void Main()
+        static void Main(string[] args)
         {
+            Embedded.Initialize();
+            if (Array.IndexOf(args, "--cpu-adapter-check") >= 0)
+            {
+                using (var adapter = new LibreCpu())
+                {
+                    var snapshot = adapter.Read();
+                    Console.WriteLine("Adapter open/read completed, fresh CPU temperature: " + snapshot.HasTemperature);
+                }
+                return;
+            }
+            if (Array.IndexOf(args, "--cpu-check") >= 0) { CpuTests.Probe(); return; }
+            CpuTests.Run();
             var root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             ReadSensors();

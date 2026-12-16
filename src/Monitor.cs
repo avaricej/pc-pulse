@@ -11,7 +11,7 @@ namespace Pulse
     sealed class Log : IDisposable
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
-        public static string Num(double v) => v < 0 ? "" : v.ToString("0.##", Inv);
+        public static string Num(double v) => v < 0 || double.IsNaN(v) || double.IsInfinity(v) ? "" : v.ToString("0.##", Inv);
         static string Iso(DateTimeOffset t) => t.ToString("yyyy-MM-ddTHH:mm:ss.fffzzz", Inv);
         static string Safe(string x)
         {
@@ -22,16 +22,17 @@ namespace Pulse
                 x = "'" + x;
             return x;
         }
-        const string Sys = "time_local;interval_s;cpu_pct;cpu_unattributed_pct;processes;access_denied;ram_pct;ram_free_mb;cpu_package_c;cpu_core_max_c;cpu_package_w;cpu_thermal_now;cpu_thermal_max_hw_session;cores_flagged_now;gpu_pct;gpu_c;gpu_w;gpu_memory_mb;gpu_hotspot_c;gpu_memory_c;gpu_thermal_signal;fan_rpm;fan_sensor;gpu_fan_rpm;nv_fan_pct;hw_status;hw_unix;gpu_source;gpu_reserved_mb;gpu_legacy_mb;nv_software_thermal;nv_hardware_thermal;nv_power_cap;nv_power_brake;cpu_peak_hw_session_c;event";
+        const string Sys = "time_local;interval_s;cpu_pct;cpu_unattributed_pct;processes;access_denied;ram_pct;ram_free_mb;cpu_package_c;cpu_core_max_c;cpu_package_w;cpu_thermal_now;cpu_thermal_max_hw_session;cores_flagged_now;gpu_pct;gpu_c;gpu_w;gpu_memory_mb;gpu_hotspot_c;gpu_memory_c;gpu_thermal_signal;fan_rpm;fan_sensor;gpu_fan_rpm;nv_fan_pct;hw_status;hw_unix;gpu_source;gpu_reserved_mb;gpu_legacy_mb;nv_software_thermal;nv_hardware_thermal;nv_power_cap;nv_power_brake;cpu_peak_hw_session_c;event;cpu_reader_status;cpu_package_source;cpu_core_max_source;cpu_power_source;cpu_cores_c";
         const string Procs = "time_local;image;pid;created_filetime;cpu_pct;working_set_mb";
         const string Events = "time_local;type;detail";
         const string Info = @"PC Pulse • Журнал диагностики
 Локальное время содержит сдвиг UTC. Интервал измерения указан в секундах. Пустое поле означает отсутствие данных.
-system.csv — CPU и RAM всей машины, датчики, флаги, источник GPU. Текущий Thermal Throttling и максимум со старта HWiNFO записаны отдельно.
+system.csv — загрузка CPU и RAM, датчики, флаги и источники показаний CPU и GPU. Текущий Thermal Throttling и максимум со старта HWiNFO записаны отдельно.
 processes.csv — время CPU по именам и PID, в процентах от всего CPU. Записаны активные процессы, 12 первых по CPU и 5 первых по объёму памяти. Для объединения по программе сложите CPU одноимённых процессов в одном отсчёте. Имя процесса может быть сокращено Windows. Working set включает общие страницы.
 Доля CPU без атрибуции включает недоступные, короткоживущие процессы и расхождения между отсчётами. Сумма может немного отличаться от общей загрузки.
 events.csv — метки пользователя и предупреждения. Метка не означает, что звук распознан автоматически. Микрофон не используется.
-Мощность CPU Package относится ко всему процессору. На NVIDIA читается устройство 0. NVML v2 отдаёт использование и резерв видеопамяти раздельно. При наличии только NVML v1 итог указан в gpu_legacy_mb, он может включать резерв. Дополнительные датчики берутся из HWiNFO при доступной общей памяти. Пустые RPM не означают остановку вентиляторов.
+Мощность CPU Package относится ко всему процессору. На NVIDIA читается устройство 0. NVML v2 отдаёт использование и резерв видеопамяти раздельно. При наличии только NVML v1 итог указан в gpu_legacy_mb, он может включать резерв. Для CPU используются свежие данные LibreHardwareMonitor и HWiNFO. При двух показаниях одной величины в журнал попадает большее, при равных — встроенное. Датчики отдельных ядер записаны в cpu_cores_c, если они доступны.
+cpu_reader_status отражает состояние встроенного опроса. Источники итоговых значений указаны в cpu_package_source, cpu_core_max_source, cpu_power_source. Флаги ограничения CPU и дополнительные датчики берутся из HWiNFO при доступной общей памяти. Пустые RPM не означают остановку вентиляторов.
 Пороги информируют о наблюдаемых значениях и не диагностируют неисправность. В обычном режиме программа не останавливает другие приложения.
 Архив содержит имена приложений и время работы. Проверьте его перед передачей.";
         sealed class Part
@@ -94,7 +95,8 @@ events.csv — метки пользователя и предупреждени
             string row = string.Join(";", time, Num(r.Seconds), Num(r.Cpu), Num(r.Unattributed), r.ProcessCount.ToString(), r.Unread.ToString(),
                 Num(r.Ram), Num(r.FreeMb), Num(r.CpuT), Num(r.CoreT), Num(r.CpuW), Num(r.Thermal), Num(r.PastThermal), Safe(r.HotCores),
                 Num(r.Gpu), Num(r.GpuT), Num(r.GpuW), Num(r.VideoRam), Num(r.Spot), Num(r.MemoryT), Num(r.GpuThermal), Num(r.Fan), Safe(r.FanName), Num(r.GpuFan), Num(r.NvFanPercent),
-                r.Hw, r.HwStamp > 0 ? r.HwStamp.ToString() : "", r.GpuSource, Num(r.Reserved), Num(r.LegacyRam), Num(r.GpuSoft), Num(r.GpuHard), Num(r.GpuCap), Num(r.GpuBrake), Num(r.CpuHwMax), Safe(r.Alert));
+                r.Hw, r.HwStamp > 0 ? r.HwStamp.ToString() : "", r.GpuSource, Num(r.Reserved), Num(r.LegacyRam), Num(r.GpuSoft), Num(r.GpuHard), Num(r.GpuCap), Num(r.GpuBrake), Num(r.CpuHwMax), Safe(r.Alert),
+                Safe(r.CpuState), Safe(r.PackageSource), Safe(r.CoreSource), Safe(r.PowerSource), Safe(r.PerCore));
             var apps = new StringBuilder();
             foreach (var p in r.Processes.OrderByDescending(x => x.Cpu).Take(12).Concat(r.Processes.Where(x => x.Cpu >= 0.1)).Concat(r.Processes.OrderByDescending(x => x.MB).Take(5)).Distinct())
                 apps.AppendLine(string.Join(";", time, Safe(p.Name), p.Pid.ToString(), p.Born.ToString(), Num(p.Cpu), Num(p.MB)));
