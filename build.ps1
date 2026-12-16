@@ -26,11 +26,16 @@ try {
     dotnet restore dependencies/CpuPackages.csproj --locked-mode --packages out/packages --verbosity quiet
     if ($LASTEXITCODE) { throw 'CPU dependency restore failed' }
     $assets = Get-Content -Raw dependencies/obj/project.assets.json | ConvertFrom-Json -AsHashtable
-    $target = $assets.targets['.NETFramework,Version=v4.8/win-x64']
+    # SDKs can spell the framework as either a full name or a short TFM.
+    # Use only the single Windows runtime graph, never the reference-only graph.
+    $runtimeKeys = @($assets.targets.Keys | Where-Object { $_ -like '*/win-x64' })
+    Write-Host "SDK $sdk, NuGet targets: $($assets.targets.Keys -join ' | ')"
+    if ($runtimeKeys.Count -ne 1) { throw 'Expected exactly one win-x64 target in project.assets.json' }
+    $target = $assets.targets[$runtimeKeys[0]]
     $lhm = $null
     foreach ($id in ($target.Keys | Sort-Object)) {
         $pkg = $target[$id]
-        if (-not $pkg.Contains('runtime')) { continue }
+        if (-not $pkg.Contains('runtime') -or $null -eq $pkg.runtime) { continue }
         foreach ($entry in ($pkg.runtime.Keys | Sort-Object)) {
             if (-not $entry.EndsWith('.dll')) { continue }
             $name = [IO.Path]::GetFileName($entry)
@@ -84,6 +89,12 @@ try {
         Set-Content -LiteralPath 'out/SHA256SUMS.txt' -Value $sums -Encoding ascii
         $sums
     }
+} catch {
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        $detail = $_.Exception.Message -replace '[\r\n]+',' '
+        Write-Host "::error file=build.ps1,line=$($_.InvocationInfo.ScriptLineNumber)::$detail"
+    }
+    throw
 } finally {
     Pop-Location
 }

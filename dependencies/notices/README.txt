@@ -1,4 +1,4 @@
-PC Pulse 1.1.0 • Сторонние компоненты
+PC Pulse 1.1.1 • Сторонние компоненты
 
 Авторский код PC Pulse распространяется по лицензии MIT из файла LICENSE.
 Для перечисленных ниже компонентов действуют их собственные условия.
@@ -6,8 +6,8 @@ PC Pulse 1.1.0 • Сторонние компоненты
 из отдельного EXE, запустите PCPulse.exe --licenses.
 
 Исходный код PC Pulse, сценарий сборки и список точных версий
-https://github.com/avaricej/pc-pulse/tree/v1.1.0
-https://github.com/avaricej/pc-pulse/blob/v1.1.0/dependencies/packages.lock.json
+https://github.com/avaricej/pc-pulse/tree/v1.1.1
+https://github.com/avaricej/pc-pulse/blob/v1.1.1/dependencies/packages.lock.json
 
 Сборка включает неизменённые управляемые библиотеки как отдельные
 ресурсы EXE. Для замены библиотеки при повторной сборке укажите путь
@@ -46,7 +46,7 @@ Copyright (C) 2025 Adam Honse
 GNU Lesser General Public License 2.1 — PawnIO.Modules-COPYING.txt
 
 Исходники модулей и файлы сборки
-https://github.com/avaricej/pc-pulse/releases/download/v1.1.0/PawnIO.Modules-0.2.2-source.zip
+https://github.com/avaricej/pc-pulse/releases/download/v1.1.1/PawnIO.Modules-0.2.2-source.zip
 https://github.com/namazso/PawnIO.Modules/tree/e12a858d952461ee2e919897cacbff7f905fe370
 Подтверждение версии модулей в LibreHardwareMonitor
 https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2174
